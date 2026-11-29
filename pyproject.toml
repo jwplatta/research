@@ -43,6 +43,9 @@ dependencies = [
     "minio>=7.2.20",
 ]
 
+[project.scripts]
+experiment = "experiment.cli:main"
+
 [dependency-groups]
 dev = [
     "mypy>=1.19.1",
