@@ -17,6 +17,10 @@ description:
 Fill in `created_at` with the current date, `tags` with relevant topic tags (e.g. `backtest`, `spxw`, `options`) with a 3 tag max for any one note, and `description` with a one-line summary of the file's purpose.
 
 
+## Code Style
+
+- **No unicode characters in source code.** Use ASCII equivalents (e.g. `Jan-Nov` not `Jan–Nov`, `08:30-09:30` not `08:30–09:30`).
+
 ## Backtesting
 
 ### Harness Overview

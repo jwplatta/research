@@ -64,8 +64,8 @@ class SpxwSchwab2026(Dataset):
         super().__init__(
             query=QUERY,
             source="duckdb+minio (tractatus-lakehouse/schwab)",
-            description="SPXW option chains, schwab provider, Jan–Nov 2026, "
-            "first snapshot 08:30–09:30 CT per expiry/day",
+            description="SPXW option chains, schwab provider, Jan-Nov 2026, "
+            "first snapshot 08:30-09:30 CT per expiry/day",
         )
 
     def load(self) -> pd.DataFrame:
