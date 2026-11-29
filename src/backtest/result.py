@@ -64,9 +64,21 @@ class BacktestResult:
 
         self._build_summary_csv(dates, equities)
 
-    def _build_summary_csv(self, dates: list[date], equities: list[float]) -> None:
+    def summary_as_dict(self, dates: list[date] | None = None, equities: list[float] | None = None) -> dict:
+        """Return aggregate metrics as a dict.
+
+        If *dates*/*equities* are not provided, they are rebuilt from equity_history.
+        """
         portfolio = self.strategy.portfolio
-        name = self.strategy.name
+
+        if dates is None or equities is None:
+            if not portfolio.equity_history:
+                return {}
+            eh = pd.DataFrame(portfolio.equity_history, columns=["ts", "equity"])
+            eh["date"] = pd.to_datetime(eh["ts"]).dt.date
+            daily = eh.groupby("date")["equity"].last().reset_index()
+            dates = list(daily["date"])
+            equities = list(daily["equity"])
 
         closed_trades = [t for t in portfolio.trade_history if t["closed_at"] is not None]
         pnls = [t["exit_pnl"] for t in closed_trades]
@@ -112,8 +124,8 @@ class BacktestResult:
         ending_amt = equities[-1]
         ending_profit = ending_amt - self.strategy.start_portfolio_amt
 
-        summary = {
-            "strategy": name,
+        return {
+            "strategy": self.strategy.name,
             "start_portfolio_amt": self.strategy.start_portfolio_amt,
             "ending_portfolio_amt": round(ending_amt, 2),
             "ending_portfolio_profit": round(ending_profit, 2),
@@ -128,6 +140,10 @@ class BacktestResult:
             "max_drawdown_duration_days": max_dd_duration,
             "days_not_traded": days_not_traded,
         }
+
+    def _build_summary_csv(self, dates: list[date], equities: list[float]) -> None:
+        summary = self.summary_as_dict(dates, equities)
+        name = self.strategy.name
 
         path = self.out_dir / f"{name}_summary.csv"
         pd.DataFrame([summary]).to_csv(path, index=False)
