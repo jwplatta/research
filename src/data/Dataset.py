@@ -58,9 +58,22 @@ class Dataset:
         return cls(df=df, source="dataframe", description=description)
 
     def log_to_mlflow(self, name: str = "dataset") -> None:
-        """Log provenance as MLflow params under *name* prefix."""
-        import mlflow
+        """Log dataset to MLflow using mlflow.log_input() so it appears in the Dataset column.
 
+        Also logs provenance (query, source, row count) as params.
+        """
+        import mlflow
+        from mlflow.data.pandas_dataset import from_pandas
+
+        # Register as an MLflow Dataset so it shows in the UI Dataset column
+        mlflow_ds = from_pandas(
+            self.df,
+            source=self.source,
+            name=name,
+        )
+        mlflow.log_input(mlflow_ds, context=name)
+
+        # Also log provenance as params for easy querying
         if self.query:
             q = self.query if len(self.query) <= 500 else self.query[:497] + "..."
             mlflow.log_param(f"{name}.query", q)
