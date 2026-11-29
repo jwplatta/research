@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import inspect
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
 if TYPE_CHECKING:
     import duckdb
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Dataset:
@@ -28,6 +32,18 @@ class Dataset:
         self.query = query
         self.source = source
         self.description = description
+        self.definition_path = getattr(type(self), "_definition_path", "")
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # Capture the file that defines the subclass at class creation time,
+        # before importlib dynamic loading loses track of it.
+        frame = inspect.stack()[1]
+        try:
+            src_file = Path(frame.filename).resolve()
+            cls._definition_path = str(src_file.relative_to(_REPO_ROOT))
+        except ValueError:
+            cls._definition_path = frame.filename
 
     def load(self) -> pd.DataFrame:
         """Override in subclasses to define query + transform pipeline."""
@@ -65,15 +81,15 @@ class Dataset:
         import mlflow
         from mlflow.data.pandas_dataset import from_pandas
 
-        # Register as an MLflow Dataset so it shows in the UI Dataset column
-        mlflow_ds = from_pandas(
-            self.df,
-            source=self.source,
-            name=name,
-        )
+        # Use the dataset definition file path as the MLflow source so it
+        # shows up as "Path" in the UI Dataset panel.
+        mlflow_source = self.definition_path or self.source
+        mlflow_ds = from_pandas(self.df, source=mlflow_source, name=name)
         mlflow.log_input(mlflow_ds, context=name)
 
         # Also log provenance as params for easy querying
+        if self.definition_path:
+            mlflow.log_param(f"{name}.definition", self.definition_path)
         if self.query:
             q = self.query if len(self.query) <= 500 else self.query[:497] + "..."
             mlflow.log_param(f"{name}.query", q)
