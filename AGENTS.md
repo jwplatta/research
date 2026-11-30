@@ -175,12 +175,12 @@ lakehouse is the authoritative source for option chain data.
 
 ### SPX / Equity Candle Data (IBKR)
 
-5-min and 1-min SPX (and other symbol) candles are stored locally at:
-```
-~/.tickrake/data/candles/ibkr-paper/{bar_size}/{year}/{symbol}.parquet
-```
+Candle data lives in the **tractatus-iceberg** Iceberg lakehouse (`tractatus.candles` table),
+partitioned by `interval`. Dataset classes in `datasets/candles/` read from this table.
 
-If a date range is not covered, fetch it using the **tractatus CLI** (from `~/repos/tractatus`):
+**Before running any backtest that uses candle data, verify the date range is populated.**
+If data is missing, `CandleDataset.open()` will raise `DataNotAvailableError` with the exact
+command to run. Fetch missing data explicitly using the **tractatus CLI**:
 
 ```bash
 # Fetch 5-minute SPX candles for a date range
@@ -326,8 +326,40 @@ The `src/experiment/` module provides:
 1. Create `experiments/{prefix}/{name}/run.py`
 2. Define datasets in `datasets/` (or reuse existing ones)
 3. Use a context manager for each run, log datasets and results inside it
+4. **Call `dataset.log_to_mlflow("name")` inside each run context** so the dataset appears in the MLflow UI Dataset column. If the backtest engine loads data internally, instantiate the relevant `Dataset` class, call `load()`, and log it explicitly -- do not skip this step.
+5. Add a `README.md` in the experiment folder (see below)
 
 See `experiments/quant/gamma-fragility/run.py` for a complete example.
+
+### Experiment README
+
+Every experiment folder must include a `README.md` with the following sections:
+
+```markdown
+---
+created_at: YYYY-MM-DD
+tags: [...]
+description: one-line summary
+---
+
+# Title
+
+## Hypothesis
+
+Short description of the goal of the experiment.
+
+## Data
+
+Description of the data used, including source paths.
+
+## Experiments
+
+Description of which runs are executed in `run.py` (or other scripts) and what each tests.
+
+## Outputs
+
+Description of the expected MLflow artifacts (charts, CSVs, metrics, regression summaries).
+```
 
 ### Backtests and MLflow
 

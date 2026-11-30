@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -48,6 +49,41 @@ class Dataset:
     def load(self) -> pd.DataFrame:
         """Override in subclasses to define query + transform pipeline."""
         return self.df
+
+    # ------------------------------------------------------------------
+    # Backtest streaming interface
+    # ------------------------------------------------------------------
+
+    def open(self, start: date, end: date) -> None:
+        """Called by BacktestEngine before the run begins.
+
+        Use to open connections, pre-compute URI maps, or load small reference
+        data upfront. Default: no-op.
+        """
+
+    def load_day(self, trade_date: date) -> pd.DataFrame | None:
+        """Load data for a single trading day.
+
+        Called per day by BacktestEngine. Returns None to signal the engine
+        to skip that trading day.
+
+        Default: slice self.df by date (suitable for small datasets loaded
+        upfront in open()). Subclasses handling large data should override
+        to fetch one day at a time.
+        """
+        if self.df.empty:
+            return None
+        if "sampled_at" in self.df.columns:
+            mask = pd.to_datetime(self.df["sampled_at"]).dt.date == trade_date
+            day = self.df[mask]
+        elif hasattr(self.df.index, "date"):
+            day = self.df[self.df.index.date == trade_date]
+        else:
+            return self.df
+        return day.sort_index() if not day.empty else None
+
+    def close(self) -> None:
+        """Called by BacktestEngine after the run ends. Release connections. Default: no-op."""
 
     @classmethod
     def from_duckdb(
