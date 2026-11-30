@@ -180,10 +180,185 @@ lakehouse is the authoritative source for option chain data.
 ~/.tickrake/data/candles/ibkr-paper/{bar_size}/{year}/{symbol}.parquet
 ```
 
-If a date range is not covered by the local parquet files, fetch it from IBKR via
-`ib_insync`. See [`docs/notes/ibkr_candle_fetch.md`](docs/notes/ibkr_candle_fetch.md)
-for the standard approach. Use this whenever a script or analysis needs intraday bar
-data that isn't already present locally.
+If a date range is not covered, fetch it using the **tractatus CLI** (from `~/repos/tractatus`):
+
+```bash
+# Fetch 5-minute SPX candles for a date range
+tractatus fetch candles --symbol SPX --freq 5min --start-date 2026-01-01 --end-date 2026-03-31
+
+# Fetch 1-minute candles with verbose output
+tractatus fetch candles --symbol AAPL --freq 1min --start-date 2026-11-01 --verbose
+```
+
+| Option | Description | Examples |
+|--------|-------------|----------|
+| `--symbol` | Ticker or index symbol | `SPX`, `VIX`, `SPY`, `AAPL` |
+| `--freq` | Bar frequency | `1min`, `5min`, `1h`, `daily` |
+| `--start-date` | Start date (YYYY-MM-DD) | `2026-01-01` |
+| `--end-date` | End date (YYYY-MM-DD, defaults to today) | `2026-03-31` |
+| `--verbose` / `-v` | Show progress | |
+
+The command is **idempotent** -- it skips chunks that already exist in the Iceberg table. Data lands in the `candles` Iceberg table partitioned by `interval`. Requires a running IBKR TWS/Gateway connection (port 4002 for paper, 4001 for live).
+
+---
+
+## Datasets
+
+Reusable data pipelines live in `datasets/`. Each dataset is a subfolder containing a `dataset.py` file with a class that subclasses `src/data/Dataset.py`.
+
+### When to Create a Dataset
+
+Create a dataset whenever an experiment or backtest needs data from MinIO. Datasets make data loading reproducible, log provenance to MLflow, and can be shared across experiments.
+
+### Data Source Conventions
+
+- **Options data** -- query from `tractatus-lakehouse` (the human-readable cache bucket) via DuckDB + MinIO:
+  ```python
+  FROM read_parquet('s3://tractatus-lakehouse/options/schwab/2026/*/*/SPXW_samples_*.parquet')
+  ```
+- **Candle data** -- query from `tractatus-iceberg` (the Iceberg lakehouse) via DuckDB + Iceberg catalog, or use local parquets at `~/.tickrake/data/candles/`
+
+### File Organization
+
+```
+datasets/
+  spxw-schwab-2026/
+    dataset.py          # SpxwSchwab2026(Dataset)
+  spx-5min-candles/
+    dataset.py          # Spx5MinCandles(Dataset)
+  es-daily/
+    dataset.py          # EsDaily(Dataset)
+```
+
+### Writing a Dataset
+
+Subclass `Dataset`, define the query, and implement `load()`:
+
+```python
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+
+from data.Dataset import Dataset
+from util.minio import get_duckdb_conn
+
+QUERY = """\
+SELECT strike, delta, gamma, open_interest, sampled_at
+FROM read_parquet('s3://tractatus-lakehouse/options/schwab/2026/*/*/SPXW_samples_*.parquet')
+WHERE ...
+"""
+
+class MyDataset(Dataset):
+    def __init__(self):
+        super().__init__(
+            query=QUERY,
+            source="duckdb+minio (tractatus-lakehouse/schwab)",
+            description="One-line description of what this dataset contains",
+        )
+
+    def load(self) -> pd.DataFrame:
+        conn = get_duckdb_conn()
+        try:
+            self.df = conn.execute(QUERY).df()
+        finally:
+            conn.close()
+        return self.df
+```
+
+Use `dataset.log_to_mlflow("name")` inside an MLflow run to log provenance.
+
+---
+
+## Experiments and MLflow
+
+### MLflow Server
+
+MLflow runs locally in Docker on **port 5005** (`http://127.0.0.1:5005`).
+
+### Experiment Organization
+
+Experiments live in `experiments/` with a category prefix that maps to the MLflow experiment name:
+
+```
+experiments/
+  quant/                  ← quantitative finance research
+    gamma-fragility/
+      run.py              # EXPERIMENT = "quant/gamma-fragility"
+  backtest/               ← backtest-focused experiments
+  ml/                     ← machine learning experiments
+```
+
+The `EXPERIMENT` string (e.g. `"quant/gamma-fragility"`) becomes the MLflow experiment name, so the prefix organizes results in the MLflow UI.
+
+### Tracking Utilities (`src/experiment/`)
+
+The `src/experiment/` module provides:
+
+- **Context managers** -- wrap runs with the right experiment type:
+  ```python
+  from experiment.contexts import regression_run, backtest_run, training_run
+
+  with regression_run("quant/gamma-fragility", run_name="autocorr-1dte"):
+      # log metrics, datasets, artifacts inside here
+  ```
+- **Metric loggers** -- type-specific helpers:
+  - `log_regression_results(model)` -- logs R-squared, coefficients, p-values, OLS summary artifact
+  - `log_backtest_metrics(summary)` -- logs sharpe, drawdown, win rate, etc.
+  - `log_classification_metrics(y_true, y_pred)` -- logs accuracy, precision, recall, confusion matrix
+- **Artifact helpers** (`experiment.artifacts`):
+  - `log_figure(fig, name)` -- matplotlib figure as PNG
+  - `log_dataframe(df, name)` -- DataFrame as CSV or parquet
+  - `log_json(data, name)` -- dict/list as JSON
+- **Safe logging** -- `log_metric_safe(key, value)` handles None/NaN/Inf gracefully
+- **CLI** -- query runs from the terminal:
+  ```bash
+  python -m experiment list-experiments
+  python -m experiment list-runs quant/gamma-fragility
+  python -m experiment get-run <run-id>
+  python -m experiment compare <run-id-1> <run-id-2>
+  ```
+
+### Writing an Experiment
+
+1. Create `experiments/{prefix}/{name}/run.py`
+2. Define datasets in `datasets/` (or reuse existing ones)
+3. Use a context manager for each run, log datasets and results inside it
+
+See `experiments/quant/gamma-fragility/run.py` for a complete example.
+
+### Backtests and MLflow
+
+The backtest harness (`src/backtest/`) and MLflow tracking (`src/experiment/`) are separate modules. To report backtest results to MLflow:
+
+```python
+from experiment.contexts import backtest_run
+from experiment.contexts import log_backtest_metrics
+
+with backtest_run("backtest/my-strategy", run_name="baseline", params={...}):
+    result = engine.run()
+    log_backtest_metrics(result.summary)
+    # optionally log charts/artifacts from out/ directory
+```
+
+### Reference Papers
+
+PDFs of papers being reproduced or referenced are in `papers/`. When implementing an experiment based on a paper, note which paper it reproduces in the experiment's docstring.
+
+---
+
+## Agent Workflow
+
+When tackling experimental tasks (building datasets, running experiments, analyzing results), the orchestrator agent should **delegate to worker subagents** for parallelizable subtasks such as:
+
+- Building or updating dataset classes
+- Writing experiment scripts
+- Running experiments and collecting results
+- Analyzing MLflow output and comparing runs
+
+Keep the orchestrator focused on planning and sequencing; let workers handle implementation.
 
 ---
 
