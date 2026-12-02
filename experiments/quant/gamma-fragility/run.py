@@ -11,16 +11,10 @@ Plus bonus runs for the IV-only baseline and positive/negative gamma group tests
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pandas_market_calendars as mcal
 import statsmodels.api as sm
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from experiment.contexts import regression_run, log_regression_results
 from experiment.tracking import log_metric_safe
@@ -33,22 +27,10 @@ EXPERIMENT = "quant/gamma-fragility"
 # ---------------------------------------------------------------------------
 
 def _load_datasets():
-    """Import and load all three datasets."""
-    import importlib.util
-
-    ds_dir = Path(__file__).resolve().parents[3] / "datasets"
-
-    def _load_class(folder: str, class_name: str):
-        spec = importlib.util.spec_from_file_location(
-            f"datasets.{folder}", ds_dir / folder / "dataset.py"
-        )
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return getattr(mod, class_name)
-
-    SpxwSchwab2026 = _load_class("spxw-schwab-2026", "SpxwSchwab2026")
-    Spx5MinCandles = _load_class("spx-5min-candles", "Spx5MinCandles")
-    EsDaily = _load_class("es-daily", "EsDaily")
+    """Load all three datasets."""
+    from src.datasets.spxw_2026.dataset import SpxwSchwab2026
+    from src.datasets.spx_5min_candles.dataset import Spx5MinCandles
+    from src.datasets.es_daily.dataset import EsDaily
 
     spxw_ds = SpxwSchwab2026()
     spxw_ds.load()
