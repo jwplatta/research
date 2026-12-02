@@ -1,15 +1,12 @@
 """SPX 5-minute candle dataset, RTH only."""
 
 from __future__ import annotations
-
-import sys
 from pathlib import Path
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from data.Dataset import Dataset
+from src.data.Dataset import Dataset
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "candles"
 

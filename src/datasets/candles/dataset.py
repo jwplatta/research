@@ -6,18 +6,15 @@ description: Intraday candle datasets loaded from the tractatus-iceberg lakehous
 """
 
 from __future__ import annotations
-
-import os
-import sys
-from datetime import date
 from pathlib import Path
+import os
+from datetime import date
 
 import pandas as pd
 from dotenv import load_dotenv
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from data.Dataset import Dataset
+from src.data.Dataset import Dataset
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
@@ -76,8 +73,8 @@ class CandleDataset(Dataset):
                     EqualTo("interval", self.interval),
                 ),
                 And(
-                    GreaterThanOrEqual("datetime", str(start)),
-                    LessThan("datetime", str(end)),
+                    GreaterThanOrEqual("datetime", f"{start}T00:00:00+00:00"),
+                    LessThan("datetime", f"{end}T00:00:00+00:00"),
                 ),
             ),
             selected_fields=("datetime", "open", "high", "low", "close", "volume"),

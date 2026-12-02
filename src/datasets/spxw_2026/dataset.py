@@ -6,16 +6,13 @@ from the tractatus-lakehouse MinIO bucket.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from data.Dataset import Dataset
-from util.minio import get_duckdb_conn
+from src.data.Dataset import Dataset
+from src.util.minio import get_duckdb_conn
 
 CT = ZoneInfo("America/Chicago")
 

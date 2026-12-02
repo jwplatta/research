@@ -6,13 +6,10 @@ description: SPXW intraday option chain snapshots (massive provider, 2023-09-26 
 """
 
 from __future__ import annotations
-
-import importlib.util
-import sys
-from datetime import date, time
 from pathlib import Path
+import importlib.util
+from datetime import date, time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 _spec = importlib.util.spec_from_file_location(
     "spxw_options_intraday",
@@ -24,7 +21,6 @@ SpxwOptionsIntraday = _mod.SpxwOptionsIntraday
 
 
 PROVIDER = "massive"
-ROOT = "SPXW"
 FIRST_DATE = date(2023, 9, 26)
 LAST_DATE = date(2025, 10, 10)
 

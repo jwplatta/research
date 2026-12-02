@@ -7,17 +7,14 @@ description: SPXW intraday option chain snapshots streamed one day at a time fro
 
 from __future__ import annotations
 
-import sys
 from datetime import date, datetime, time, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from data.Dataset import Dataset
-from util.minio import get_duckdb_conn, option_parquet_uris
+from src.data.Dataset import Dataset
+from src.util.minio import get_duckdb_conn, option_parquet_uris
 
 if TYPE_CHECKING:
     import duckdb
