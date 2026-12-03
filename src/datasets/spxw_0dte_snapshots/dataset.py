@@ -1,127 +1,124 @@
 """---
 created_at: 2026-12-01
 tags: [spxw, options, 0dte]
-description: 0DTE SPXW entry/exit snapshot pairs for each trading day
+description: 0DTE SPXW option chain snapshots for each trading day
 ---
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, time, timedelta
 
 import pandas as pd
 
 from src.data.Dataset import Dataset
+from src.datasets.spxw_options_intraday.dataset import SpxwOptionsIntraday
 
 CT = "America/Chicago"
 
-# Entry window: latest snapshot in the first hour of the session (08:30-09:30 CT)
-_ENTRY_START_H = 8
-_ENTRY_START_M = 30
-_ENTRY_END_H = 9
-_ENTRY_END_M = 30
-
-
-def _load_spxw_intraday():
-    spec = importlib.util.spec_from_file_location(
-        "spxw_options_intraday",
-        ROOT / "datasets" / "spxw-options-intraday" / "dataset.py",
-    )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.SpxwOptionsIntraday
-
 
 class Spxw0dteSnapshots(Dataset):
-    """0DTE SPXW entry snapshots, one trading day at a time.
+    """0DTE SPXW option chain snapshots for a given trading day.
 
-    Wraps SpxwOptionsIntraday and returns a dict with the entry snapshot
-    DataFrame and the underlying price at entry. Exit PNL is computed from
-    SPX 1-min candle close prices, not from an exit option chain snapshot.
+    Wraps SpxwOptionsIntraday, filters to same-day expiry contracts, and
+    converts sampled_at to CT.
 
-    Entry snap: latest snapshot with sampled_at in [09:30, 10:00] ET.
-    Filtered to 0DTE contracts only (expiration_date == trade_date).
-    Returns None for any day with no snapshot in the entry window.
+    Args:
+        provider: Data provider (default: "schwab").
+        entry_window: Optional tuple of (start_time, end_time) in CT. When
+            provided, load_day() returns only the last snapshot within that
+            window rather than all snapshots. The end_time is pushed down to
+            DuckDB via SpxwOptionsIntraday's before_time (converted to ET by
+            adding 1 hour — CT is always 1 hour behind ET). The start_time
+            filter is applied in Python after loading.
     """
 
-    def __init__(self, provider: str = "schwab") -> None:
+    def __init__(
+        self,
+        provider: str = "schwab",
+        entry_window: tuple[time, time] | None = None,
+    ) -> None:
+        self.provider = provider
+        self.entry_window = entry_window
+
+        if entry_window is not None:
+            _, window_end_ct = entry_window
+            # CT is always 1 hour behind ET — add 1 hour to get ET cutoff.
+            # Use timedelta arithmetic on a dummy date to handle hour overflow.
+            dummy = pd.Timestamp("2000-01-01").replace(
+                hour=window_end_ct.hour, minute=window_end_ct.minute
+            ) + timedelta(hours=1)
+            before_time_et = time(dummy.hour, dummy.minute)
+        else:
+            before_time_et = None
+
         super().__init__(
             source=f"duckdb+minio (tractatus-lakehouse/{provider}/SPXW)",
             description=(
-                f"0DTE SPXW entry snapshots ({provider}), "
-                "entry at latest snap in 09:30-10:00 ET window"
+                f"0DTE SPXW snapshots ({provider}), CT timezone"
+                + (
+                    f", entry window {entry_window[0].strftime('%H:%M')}"
+                    f"–{entry_window[1].strftime('%H:%M')} CT"
+                    if entry_window
+                    else ", all intraday samples"
+                )
             ),
         )
-        self.provider = provider
-        SpxwOptionsIntraday = _load_spxw_intraday()
-        self._inner = SpxwOptionsIntraday(provider=provider)
+        self._inner = SpxwOptionsIntraday(
+            provider=provider, before_time=before_time_et
+        )
 
     def open(self, start: date, end: date) -> None:
-        """Open the underlying options dataset."""
         self._inner.open(start, end)
 
-    def load_day(self, trade_date: date) -> dict | None:
-        """Load entry snapshot for one 0DTE trading day.
+    def load_day(self, trade_date: date) -> pd.DataFrame | None:
+        """Return 0DTE snapshots for trade_date in CT.
 
-        Returns a dict with keys:
-            entry (pd.DataFrame): option chain at the entry snapshot
-            underlying_price (float): median underlying_price at entry
-
-        Returns None if the day has no snapshot in the [09:30, 10:00] ET window.
+        Without entry_window: returns all snapshots for the day.
+        With entry_window: returns only the last snapshot within the window.
+        Returns None if no data or no snapshot found in the window.
         """
         chain_df = self._inner.load_day(trade_date)
         if chain_df is None or chain_df.empty:
             return None
 
-        # Filter to 0DTE contracts
         zero_dte = chain_df[
             pd.to_datetime(chain_df["expiration_date"]).dt.date == trade_date
         ].copy()
+        del chain_df
+
         if zero_dte.empty:
             return None
 
-        # Convert sampled_at to CT
         if zero_dte["sampled_at"].dt.tz is None:
-            zero_dte["sampled_at"] = zero_dte["sampled_at"].dt.tz_localize("UTC").dt.tz_convert(CT)
+            zero_dte["sampled_at"] = (
+                zero_dte["sampled_at"].dt.tz_localize("UTC").dt.tz_convert(CT)
+            )
         else:
             zero_dte["sampled_at"] = zero_dte["sampled_at"].dt.tz_convert(CT)
 
-        entry_start = pd.Timestamp(trade_date, tz=CT).replace(
-            hour=_ENTRY_START_H, minute=_ENTRY_START_M, second=0, microsecond=0
+        if self.entry_window is None:
+            return zero_dte
+
+        window_start_ct, window_end_ct = self.entry_window
+        start_ts = pd.Timestamp(trade_date, tz=CT).replace(
+            hour=window_start_ct.hour, minute=window_start_ct.minute, second=0
         )
-        entry_end = pd.Timestamp(trade_date, tz=CT).replace(
-            hour=_ENTRY_END_H, minute=_ENTRY_END_M, second=0, microsecond=0
+        end_ts = pd.Timestamp(trade_date, tz=CT).replace(
+            hour=window_end_ct.hour, minute=window_end_ct.minute, second=59
         )
 
-        # Entry: latest snapshot in [09:30, 10:00] window
         window = zero_dte[
-            (zero_dte["sampled_at"] >= entry_start)
-            & (zero_dte["sampled_at"] <= entry_end)
+            (zero_dte["sampled_at"] >= start_ts) & (zero_dte["sampled_at"] <= end_ts)
         ]
         if window.empty:
             return None
-        entry_time = window["sampled_at"].max()
-        entry_snap = zero_dte[zero_dte["sampled_at"] == entry_time].copy()
 
-        # Underlying price from entry
-        underlying_col = None
-        for col in ("underlying_price", "underlying", "spot"):
-            if col in entry_snap.columns:
-                underlying_col = col
-                break
-        if underlying_col is None:
-            return None
-        underlying_price = float(entry_snap[underlying_col].median())
-
-        return {
-            "entry": entry_snap,
-            "underlying_price": underlying_price,
-        }
+        last_time = window["sampled_at"].max()
+        return zero_dte[zero_dte["sampled_at"] == last_time].copy()
 
     def close(self) -> None:
-        """Close the underlying options dataset."""
         self._inner.close()
 
     def log_to_mlflow(self, name: str = "dataset") -> None:
-        """Log dataset provenance to MLflow."""
         super().log_to_mlflow(name)
