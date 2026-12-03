@@ -91,7 +91,15 @@ class CandleDataset(Dataset):
                 f"--start-date {start} --end-date {end}"
             )
 
-        df["datetime"] = pd.to_datetime(df["datetime"], utc=True).dt.tz_convert(ET)
+        # All tractatus-lakehouse data is stored in UTC.
+        # Intraday bars (1min, 5min) are converted to ET for consistency with market hours.
+        # Daily bars are timestamped at 00:00 UTC of the *next* calendar day (19:00 ET close
+        # = midnight UTC), so normalizing in UTC gives the correct trade date.
+        df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+        if self.interval == "daily":
+            df["datetime"] = df["datetime"].dt.normalize()
+        else:
+            df["datetime"] = df["datetime"].dt.tz_convert(ET)
         df = df.set_index("datetime").sort_index()
         self.df = df
 
@@ -121,3 +129,8 @@ class Vix9d1MinCandles(CandleDataset):
 class Spy5MinCandles(CandleDataset):
     symbol = "SPY"
     interval = "5min"
+
+
+class SpxDailyCandles(CandleDataset):
+    symbol = "SPX"
+    interval = "daily"

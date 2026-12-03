@@ -77,26 +77,34 @@ class SpxwOptionsIntraday(Dataset):
             + (f" WHERE sampled_at < {self.before_time} ET" if self.before_time else "")
         )
 
-    def load_day(self, trade_date: date) -> pd.DataFrame | None:
-        """Query one day's parquet from MinIO. Returns None to skip the day."""
+    def load_day(self, trade_date: date, zero_dte_only: bool = False) -> pd.DataFrame | None:
+        """Query one day's parquet from MinIO. Returns None to skip the day.
+
+        Args:
+            trade_date: The trading day to load.
+            zero_dte_only: If True, adds WHERE expiration_date = trade_date to
+                the DuckDB query, filtering to 0DTE contracts before loading
+                into memory.
+        """
         uri = self._uri_map.get(trade_date)
         if uri is None:
             return None
 
         select = ", ".join(self.columns) if self.columns else "*"
 
+        clauses = []
         if self.before_time is not None:
             before_dt = datetime.combine(trade_date, self.before_time).replace(
                 tzinfo=__import__("zoneinfo").ZoneInfo(ET)
             )
             before_utc = before_dt.astimezone(timezone.utc)
             ts_str = before_utc.strftime("%Y-%m-%d %H:%M:%S")
-            query = (
-                f"SELECT {select} FROM read_parquet('{uri}', union_by_name=true)"
-                f" WHERE sampled_at < TIMESTAMPTZ '{ts_str}'"
-            )
-        else:
-            query = f"SELECT {select} FROM read_parquet('{uri}', union_by_name=true)"
+            clauses.append(f"sampled_at < TIMESTAMPTZ '{ts_str}'")
+        if zero_dte_only:
+            clauses.append(f"expiration_date = DATE '{trade_date}'")
+
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"SELECT {select} FROM read_parquet('{uri}', union_by_name=true){where}"
 
         try:
             df = self._conn.execute(query).df()

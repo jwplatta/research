@@ -78,17 +78,10 @@ class Spxw0dteSnapshots(Dataset):
         With entry_window: returns only the last snapshot within the window.
         Returns None if no data or no snapshot found in the window.
         """
-        chain_df = self._inner.load_day(trade_date)
-        if chain_df is None or chain_df.empty:
+        zero_dte = self._inner.load_day(trade_date, zero_dte_only=True)
+        if zero_dte is None or zero_dte.empty:
             return None
-
-        zero_dte = chain_df[
-            pd.to_datetime(chain_df["expiration_date"]).dt.date == trade_date
-        ].copy()
-        del chain_df
-
-        if zero_dte.empty:
-            return None
+        zero_dte = zero_dte.copy()
 
         if zero_dte["sampled_at"].dt.tz is None:
             zero_dte["sampled_at"] = (
