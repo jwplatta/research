@@ -1,12 +1,12 @@
 """Compute call and put GEX wall levels at three points during the trading day.
 
-For each trading day Dec 2025 – Aug 2026, find the nearest option chain snapshot to:
+For each trading day Dec 2025 - Aug 2026, find the nearest option chain snapshot to:
   - Morning:  09:45 ET
   - Midday:   13:00 ET
   - Close:    15:30 ET
 
 GEX is aggregated across ALL expirations in the chain (standard community approach —
-no DTE cutoff, no weighting; raw gamma × OI × spot²).
+no DTE cutoff, no weighting; raw gamma x OI x spot²).
 
 Call wall:  OTM strike with highest net call GEX above spot
 Put wall:   OTM strike with most negative net put GEX below spot
