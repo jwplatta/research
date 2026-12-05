@@ -47,12 +47,12 @@ PANELS = {
     "A": ["SPX_lrv"],
     "B": ["SPX_lrv", "SPX_lrv_skew"],
     "C": ["SPX_lrv", "SPX_lrv_skew", "iv"],
-    "D": ["SPX_lrv", "SPX_lrv_skew", "iv", "isk", "slope_up", "slope_dn", "gex", "flow", "liq"],
+    "D": ["SPX_lrv", "SPX_lrv_skew", "iv", "isk", "slope_up", "slope_dn", "gex_B", "gex_mkt", "flow_R", "liq_T"],
 }
 
 FEATURE_COLS = [
     "iv", "isk", "slope_up", "slope_dn",
-    "gex", "flow", "liq",
+    "gex_B", "gex_mkt", "flow_R", "liq_T",
     "SPX_lret", "SPX_lrv", "SPX_lrv_skew",
     "pnl_l1", "pnl_mean5_l1", "pnl_std5_l1",
 ]
@@ -137,7 +137,8 @@ def _iv_col(snap: pd.DataFrame) -> str | None:
     return None
 
 
-def _compute_gex(snap: pd.DataFrame, spot: float) -> float:
+def _compute_gex_mkt(snap: pd.DataFrame, spot: float) -> float:
+    """Chain-wide net dealer GEX: sum(sign * gamma * OI * 100 * spot) / spot^2, calls +1 puts -1."""
     df = snap[["contract_type", "gamma", "open_interest"]].copy()
     df = df[df["gamma"].notna() & df["open_interest"].notna()]
     df = df[(df["gamma"] >= 0) & (df["open_interest"] >= 0)]
@@ -147,37 +148,62 @@ def _compute_gex(snap: pd.DataFrame, spot: float) -> float:
     return float((sign * df["gamma"] * df["open_interest"] * 100 * spot).sum()) / (spot ** 2)
 
 
-def _compute_flow(snap: pd.DataFrame) -> float:
-    df = snap[["bid_size", "ask_size", "open_interest"]].copy()
-    df = df[df["bid_size"].notna() & df["ask_size"].notna() & df["open_interest"].notna()]
-    df = df[(df["bid_size"] + df["ask_size"]) > 0]
-    if df.empty:
-        return np.nan
-    df["imbalance"] = (df["ask_size"] - df["bid_size"]) / (df["ask_size"] + df["bid_size"])
-    total_oi = df["open_interest"].sum()
-    if total_oi == 0:
-        return np.nan
-    return float((df["imbalance"] * df["open_interest"]).sum() / total_oi)
+def _compute_strategy_features(snap: pd.DataFrame, spot: float, legs: list) -> dict:
+    """Compute Vilkov-style B, R, T features for one strategy using leg-level data.
 
+    For each leg, looks up the nearest-delta row from the entry snapshot and computes:
+      - gex_B: normalized signed GEX balance = sum(q * OI * gamma * 100 * S^2) / (abs_sum + 1)
+      - flow_R: delta-notional flow scaled by GEX = sum(|q| * vol * |delta| * 100 * S) / (abs_gex + 1)
+      - liq_T: tightness = sum(|q| * half_spread) / (sum(|q| * depth) + 1)
 
-def _compute_liq(snap: pd.DataFrame) -> float:
-    df = snap[["bid", "ask", "open_interest"]].copy()
-    df = df[df["bid"].notna() & df["ask"].notna() & df["open_interest"].notna()]
-    df = df[df["bid"] > 0]
-    if df.empty:
-        return np.nan
-    df["mid"] = (df["bid"] + df["ask"]) / 2
-    df["spread_pct"] = (df["ask"] - df["bid"]) / df["mid"]
-    total_oi = df["open_interest"].sum()
-    if total_oi == 0:
-        return np.nan
-    return float((df["spread_pct"] * df["open_interest"]).sum() / total_oi)
+    vol is total_volume at the entry snapshot (cumulative from open — equivalent to Vilkov's Vol_l).
+    Returns NaN for all three if any required field is missing on any leg.
+    """
+    _nan = {"gex_B": np.nan, "flow_R": np.nan, "liq_T": np.nan}
+
+    gex_n = 0.0        # signed: sum of q * OI * gamma * 100 * S^2
+    gex_a = 0.0        # absolute: sum of |q| * OI * |gamma| * 100 * S^2
+    flow_f = 0.0       # delta-notional flow: sum of |q| * vol * |delta| * 100 * S
+    half_spread = 0.0  # sum of |q| * (ask - bid) / 2
+    depth = 0.0        # sum of |q| * (bid_size + ask_size)
+
+    for target_delta, ctype, q_sign in legs:
+        row = nearest_strike_by_delta(snap, ctype, target_delta)
+        if row is None:
+            return _nan
+
+        gamma = row.get("gamma")
+        oi    = row.get("open_interest")
+        vol   = row.get("total_volume")
+        delta = row.get("delta")
+        bid   = row.get("bid")
+        ask   = row.get("ask")
+        bsz   = row.get("bid_size")
+        asz   = row.get("ask_size")
+
+        if any(pd.isna(x) for x in [gamma, oi, vol, delta, bid, ask, bsz, asz]):
+            return _nan
+        if bid <= 0 or ask <= 0:
+            return _nan
+
+        q = abs(q_sign)
+        gex_n      += q_sign * float(oi) * float(gamma) * 100 * spot ** 2
+        gex_a      += q * float(oi) * abs(float(gamma)) * 100 * spot ** 2
+        flow_f     += q * float(vol) * abs(float(delta)) * 100 * spot
+        half_spread += q * (float(ask) - float(bid)) / 2
+        depth      += q * (float(bsz) + float(asz))
+
+    B = gex_n / (abs(gex_a) + 1)
+    R = flow_f / (abs(gex_a) + 1)
+    T = half_spread / (depth + 1)
+
+    return {"gex_B": B, "flow_R": R, "liq_T": T}
 
 
 def _build_option_features_day(snap: pd.DataFrame, spot: float) -> dict:
-    """Compute IV-based, GEX, flow, and liquidity features from one entry snapshot."""
+    """Compute market-wide IV-based and GEX features from one entry snapshot."""
     result = {"iv": np.nan, "isk": np.nan, "slope_up": np.nan, "slope_dn": np.nan,
-              "gex": np.nan, "flow": np.nan, "liq": np.nan}
+              "gex_mkt": _compute_gex_mkt(snap, spot)}
     iv_col = _iv_col(snap)
     if iv_col is None:
         return result
@@ -232,10 +258,6 @@ def _build_option_features_day(snap: pd.DataFrame, spot: float) -> dict:
         except Exception:
             pass
 
-    result["gex"] = _compute_gex(snap, spot)
-    result["flow"] = _compute_flow(snap)
-    result["liq"] = _compute_liq(snap)
-
     return result
 
 
@@ -278,31 +300,36 @@ def build_pnl_and_option_features(
         spx_close = _spx_close_at_settlement(candles_day, d)
         if spx_close is None:
             tqdm.write(f"  {d}: no SPX settlement candle, skipping PNL")
-        else:
-            for strat_name, legs in STRATEGIES.items():
-                result = price_strategy(entry_snap, spot, spx_close, legs)
-                if result is None:
-                    continue
-                pnl_records.append({
-                    "date": d,
-                    "strategy": strat_name,
-                    "spot": spot,
-                    "spx_close": spx_close,
-                    "gross_pnl": result["gross_pnl"],
-                    "net_pnl": result["net_pnl"],
-                })
 
-        # Option features (regardless of whether settlement succeeded)
+        # Market-wide IV/skew features (same for all strategies on this day)
         opt_feats = _build_option_features_day(entry_snap, spot)
         feat_records.append({"date": d, **opt_feats})
+
+        # Per-strategy PNL + leg-level GEX/flow/liq features
+        for strat_name, legs in STRATEGIES.items():
+            strat_feats = _compute_strategy_features(entry_snap, spot, legs)
+
+            if spx_close is not None:
+                result = price_strategy(entry_snap, spot, spx_close, legs)
+                if result is not None:
+                    pnl_records.append({
+                        "date": d,
+                        "strategy": strat_name,
+                        "spot": spot,
+                        "spx_close": spx_close,
+                        "gross_pnl": result["gross_pnl"],
+                        "net_pnl": result["net_pnl"],
+                        **strat_feats,
+                    })
 
         tqdm.write(f"  {d}: spot={spot:.1f} close={spx_close if spx_close else 'N/A'}")
 
     pnl_df = pd.DataFrame(pnl_records) if pnl_records else pd.DataFrame(
-        columns=["date", "strategy", "spot", "spx_close", "gross_pnl", "net_pnl"]
+        columns=["date", "strategy", "spot", "spx_close", "gross_pnl", "net_pnl",
+                 "gex_B", "flow_R", "liq_T"]
     )
     feat_df = pd.DataFrame(feat_records).set_index("date") if feat_records else pd.DataFrame(
-        columns=["iv", "isk", "slope_up", "slope_dn"]
+        columns=["iv", "isk", "slope_up", "slope_dn", "gex_mkt"]
     )
     return pnl_df, feat_df
 
@@ -541,6 +568,22 @@ def _log_uncond(mlflow, pnl_strat: pd.DataFrame) -> None:
     mlflow.log_metric("uncond_edge", float(net.mean()))
 
 
+def apply_bh(reg_results: dict, fdr: float = 0.10) -> dict:
+    """Apply Benjamini-Hochberg FDR correction across all regression tests.
+
+    Adds 'qval' and 'bh_sig' (bool) to each result dict. Returns the same dict mutated.
+    """
+    keys = list(reg_results.keys())
+    pvals = [reg_results[k]["pval"] for k in keys]
+    n = len(pvals)
+    order = sorted(range(n), key=lambda i: pvals[i])
+    for rank, idx in enumerate(order):
+        threshold = (rank + 1) / n * fdr
+        reg_results[keys[idx]]["qval"] = pvals[idx] * n / (rank + 1)
+        reg_results[keys[idx]]["bh_sig"] = pvals[idx] <= threshold
+    return reg_results
+
+
 def _log_reg(mlflow, reg_results: dict, strategy: str) -> None:
     for (strat, panel, feat), vals in reg_results.items():
         if strat != strategy:
@@ -549,7 +592,9 @@ def _log_reg(mlflow, reg_results: dict, strategy: str) -> None:
         mlflow.log_metric(f"{prefix}coef", vals["coef"])
         mlflow.log_metric(f"{prefix}tstat", vals["tstat"])
         mlflow.log_metric(f"{prefix}pval", vals["pval"])
+        mlflow.log_metric(f"{prefix}qval", vals.get("qval", float("nan")))
         mlflow.log_metric(f"{prefix}sig", sig_int(vals["pval"]))
+        mlflow.log_metric(f"{prefix}bh_sig", int(vals.get("bh_sig", False)))
 
 
 def _log_cond(mlflow, wf_strat: pd.DataFrame, pnl_strat: pd.DataFrame) -> None:
@@ -617,7 +662,9 @@ def main() -> None:
 
     print("Running factor regressions ...", flush=True)
     reg_results = run_factor_regressions(model_df_clean)
-    print(f"  Regression results: {len(reg_results)} entries", flush=True)
+    reg_results = apply_bh(reg_results, fdr=0.10)
+    bh_count = sum(1 for v in reg_results.values() if v.get("bh_sig"))
+    print(f"  Regression results: {len(reg_results)} entries  BH significant (q<0.10): {bh_count}", flush=True)
 
     print("Running walk-forward logistic regression ...", flush=True)
     wf_df = run_walkforward(model_df_clean)
