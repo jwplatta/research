@@ -34,13 +34,24 @@ TRAIN_START = date(2026, 1, 2)
 TRAIN_END = date(2026, 9, 30)
 MIN_TRAIN = 60
 
+# Base strategy definitions. Each strategy is defined once; the conditional
+# model signal sign(p̂ - 0.5) determines direction: +1 → trade as defined,
+# -1 → trade the mirror (e.g. call_spread flips to short_call_spread).
 STRATEGIES = {
-    "bull_call_spread":  [(+0.50, "CALL", +1), (+0.25, "CALL", -1)],
-    "bear_put_spread":   [(-0.50, "PUT",  +1), (-0.25, "PUT",  -1)],
-    "short_call_spread": [(+0.25, "CALL", -1), (+0.10, "CALL", +1)],
-    "short_put_spread":  [(-0.25, "PUT",  -1), (-0.10, "PUT",  +1)],
+    "call_spread":       [(+0.50, "CALL", +1), (+0.25, "CALL", -1)],
+    "put_spread":        [(-0.50, "PUT",  +1), (-0.25, "PUT",  -1)],
     "iron_condor":       [(-0.10, "PUT",  +1), (-0.25, "PUT",  -1), (+0.25, "CALL", -1), (+0.10, "CALL", +1)],
     "iron_butterfly":    [(-0.10, "PUT",  +1), (-0.50, "PUT",  -1), (+0.50, "CALL", -1), (+0.10, "CALL", +1)],
+}
+
+# Equal-weight baskets. Each basket averages signed conditional PNL across its
+# member strategies on days where all members have a valid signal.
+#   short_premium: net short vol across call, put, and neutral axes — benefits
+#                  from calm, range-bound days with time decay.
+#   directional:   call and put spread pair — both have positive test cond
+#                  Sharpe; benefits from days with large realized skewness.
+BASKETS = {
+    "equal_weight": ["call_spread", "put_spread", "iron_condor", "iron_butterfly"],
 }
 
 PANELS = {
@@ -520,6 +531,7 @@ def run_walkforward(model_df: pd.DataFrame) -> pd.DataFrame:
                 "pred": np.nan,
                 "p_hat": np.nan,
                 "net_pnl": row["net_pnl"],
+                "signed_pnl": np.nan,
             }
 
             if len(train_clean) < MIN_TRAIN:
@@ -542,9 +554,10 @@ def run_walkforward(model_df: pd.DataFrame) -> pd.DataFrame:
             clf.fit(X_tr_sc, y_tr)
 
             p_hat = float(clf.predict_proba(X_row_sc)[0, 1])
-            pred = int(p_hat > 0.5)
+            direction = 1 if p_hat > 0.5 else -1
+            signed_pnl = direction * float(row["net_pnl"])
 
-            base.update({"pred": pred, "p_hat": p_hat})
+            base.update({"pred": direction, "p_hat": p_hat, "signed_pnl": signed_pnl})
             wf_rows.append(base)
 
     wf_df = pd.DataFrame(wf_rows)
@@ -598,25 +611,35 @@ def _log_reg(mlflow, reg_results: dict, strategy: str) -> None:
 
 
 def _log_cond(mlflow, wf_strat: pd.DataFrame, pnl_strat: pd.DataFrame) -> None:
-    scored = wf_strat.dropna(subset=["pred"]).copy()
-    scored["pred"] = scored["pred"].astype(int)
-    cond = scored[scored["pred"] == 1]
-
-    if scored.empty:
+    # All post-burn-in rows have a signed_pnl: direction * net_pnl
+    traded = wf_strat.dropna(subset=["signed_pnl"]).copy()
+    if traded.empty:
         return
 
-    mlflow.log_metric("cond_n_trades", len(cond))
-    if len(cond) > 0:
-        mlflow.log_metric("cond_win_rate", float((cond["y"] == 1).mean()))
-        mlflow.log_metric("cond_sharpe", sharpe(cond["net_pnl"]))
-        mlflow.log_metric("cond_worst_day", float(cond["net_pnl"].min()))
-        mlflow.log_metric("cond_edge", float(cond["net_pnl"].mean()))
+    cond_pnl = traded["signed_pnl"]
+    mlflow.log_metric("cond_n_trades", len(traded))
+    mlflow.log_metric("cond_sharpe", sharpe(cond_pnl))
+    mlflow.log_metric("cond_win_rate", float((cond_pnl > 0).mean()))
+    mlflow.log_metric("cond_worst_day", float(cond_pnl.min()))
+    mlflow.log_metric("cond_edge", float(cond_pnl.mean()))
+    mlflow.log_metric("long_share", float((traded["pred"] == 1).mean()))
 
     # Unconditional over same OOS period
-    oos_start = scored["date"].min()
+    oos_start = traded["date"].min()
     oos_pnl = pnl_strat[pd.to_datetime(pnl_strat["date"]) >= oos_start]["net_pnl"]
     mlflow.log_metric("uncond_wf_sharpe", sharpe(oos_pnl))
     mlflow.log_metric("uncond_wf_win_rate", float((oos_pnl > 0).mean()) if len(oos_pnl) > 0 else np.nan)
+
+
+def _log_basket(mlflow, basket_pnl: pd.Series) -> None:
+    pnl = basket_pnl.dropna()
+    if pnl.empty:
+        return
+    mlflow.log_metric("cond_n_trades", len(pnl))
+    mlflow.log_metric("cond_sharpe", sharpe(pnl))
+    mlflow.log_metric("cond_win_rate", float((pnl > 0).mean()))
+    mlflow.log_metric("cond_worst_day", float(pnl.min()))
+    mlflow.log_metric("cond_edge", float(pnl.mean()))
 
 
 # ---------------------------------------------------------------------------
@@ -709,6 +732,31 @@ def main() -> None:
             wf_strat = wf_df[wf_df["strategy"] == strategy].copy()
             _log_cond(mlflow, wf_strat, pnl_strat)
 
+            mlflow.log_artifact(str(pnl_path))
+
+    # Build and log equal-weight baskets
+    print("Building equal-weight baskets ...", flush=True)
+    for basket_name, basket_strats in BASKETS.items():
+        print(f"  basket: {basket_name} ({', '.join(basket_strats)})", flush=True)
+
+        strat_series = []
+        for s in basket_strats:
+            mask = (wf_df["strategy"] == s) & wf_df["signed_pnl"].notna()
+            sub = wf_df[mask][["date", "signed_pnl"]]
+            sub = sub.set_index("date").rename(columns={"signed_pnl": s})
+            strat_series.append(sub)
+
+        basket_df = pd.concat(strat_series, axis=1).dropna()
+        basket_pnl = basket_df[basket_strats].mean(axis=1)
+        print(f"    days: {len(basket_pnl)}  sharpe: {sharpe(basket_pnl):.2f}", flush=True)
+
+        with mlflow.start_run(run_name=f"basket_{basket_name}"):
+            mlflow.set_tag("split", "train")
+            mlflow.set_tag("strategy", f"basket_{basket_name}")
+            mlflow.set_tag("basket_strategies", ",".join(basket_strats))
+            mlflow.log_param("train_start", str(TRAIN_START))
+            mlflow.log_param("train_end", str(TRAIN_END))
+            _log_basket(mlflow, basket_pnl)
             mlflow.log_artifact(str(pnl_path))
 
     print("=== Done ===", flush=True)

@@ -37,6 +37,7 @@ _run = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_run)
 
 STRATEGIES                  = _run.STRATEGIES
+BASKETS                     = _run.BASKETS
 FEATURE_COLS                = _run.FEATURE_COLS
 build_pnl_and_option_features = _run.build_pnl_and_option_features
 build_realized_features     = _run.build_realized_features
@@ -152,6 +153,7 @@ def run_test_evaluation(train_model_df: pd.DataFrame, test_model_df: pd.DataFram
                 "pred": np.nan,
                 "p_hat": np.nan,
                 "net_pnl": row["net_pnl"],
+                "signed_pnl": np.nan,
             }
 
             row_feats = row[FEATURE_COLS].values.astype(float)
@@ -161,8 +163,9 @@ def run_test_evaluation(train_model_df: pd.DataFrame, test_model_df: pd.DataFram
 
             X_row_sc = scaler.transform(row_feats.reshape(1, -1))
             p_hat = float(clf.predict_proba(X_row_sc)[0, 1])
-            pred = int(p_hat > 0.5)
-            base.update({"pred": pred, "p_hat": p_hat})
+            direction = 1 if p_hat > 0.5 else -1
+            signed_pnl = direction * float(row["net_pnl"])
+            base.update({"pred": direction, "p_hat": p_hat, "signed_pnl": signed_pnl})
             rows.append(base)
 
     result = pd.DataFrame(rows)
@@ -188,25 +191,33 @@ def _log_uncond(mlflow, pnl_strat: pd.DataFrame) -> None:
 
 
 def _log_cond(mlflow, test_scored: pd.DataFrame) -> None:
-    scored = test_scored.dropna(subset=["pred"]).copy()
-    scored["pred"] = scored["pred"].astype(int)
+    traded = test_scored.dropna(subset=["signed_pnl"]).copy()
+    if traded.empty:
+        return
 
-    cond = scored[scored["pred"] == 1]
-
-    mlflow.log_metric("scored_n_days", len(scored))
-    mlflow.log_metric("cond_n_trades", len(cond))
-
-    if len(cond) > 0:
-        mlflow.log_metric("cond_win_rate", float((cond["y"] == 1).mean()))
-        mlflow.log_metric("cond_sharpe", sharpe(cond["net_pnl"]))
-        mlflow.log_metric("cond_worst_day", float(cond["net_pnl"].min()))
-        mlflow.log_metric("cond_edge", float(cond["net_pnl"].mean()))
+    cond_pnl = traded["signed_pnl"]
+    mlflow.log_metric("cond_n_trades", len(traded))
+    mlflow.log_metric("cond_sharpe", sharpe(cond_pnl))
+    mlflow.log_metric("cond_win_rate", float((cond_pnl > 0).mean()))
+    mlflow.log_metric("cond_worst_day", float(cond_pnl.min()))
+    mlflow.log_metric("cond_edge", float(cond_pnl.mean()))
+    mlflow.log_metric("long_share", float((traded["pred"] == 1).mean()))
 
     # Unconditional over the same scored window (direct comparison baseline)
-    if len(scored) > 0:
-        oos_pnl = scored["net_pnl"]
-        mlflow.log_metric("uncond_wf_sharpe", sharpe(oos_pnl))
-        mlflow.log_metric("uncond_wf_win_rate", float((oos_pnl > 0).mean()))
+    oos_pnl = traded["net_pnl"]
+    mlflow.log_metric("uncond_wf_sharpe", sharpe(oos_pnl))
+    mlflow.log_metric("uncond_wf_win_rate", float((oos_pnl > 0).mean()))
+
+
+def _log_basket(mlflow, basket_pnl: pd.Series) -> None:
+    pnl = basket_pnl.dropna()
+    if pnl.empty:
+        return
+    mlflow.log_metric("cond_n_trades", len(pnl))
+    mlflow.log_metric("cond_sharpe", sharpe(pnl))
+    mlflow.log_metric("cond_win_rate", float((pnl > 0).mean()))
+    mlflow.log_metric("cond_worst_day", float(pnl.min()))
+    mlflow.log_metric("cond_edge", float(pnl.mean()))
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +293,35 @@ def main() -> None:
 
             mlflow.log_artifact(str(test_pnl_path))
             mlflow.log_artifact(str(test_scored_path))
+
+    # Build and log equal-weight baskets
+    print("\n=== Building equal-weight baskets (test) ===", flush=True)
+    for basket_name, basket_strats in BASKETS.items():
+        print(f"  basket: {basket_name} ({', '.join(basket_strats)})", flush=True)
+
+        strat_series = []
+        for s in basket_strats:
+            sub = test_scored[
+                (test_scored["strategy"] == s) & test_scored["signed_pnl"].notna()
+            ][["date", "signed_pnl"]]
+            sub = sub.set_index("date").rename(columns={"signed_pnl": s})
+            strat_series.append(sub)
+
+        basket_df = pd.concat(strat_series, axis=1).dropna()
+        basket_pnl = basket_df[basket_strats].mean(axis=1)
+
+        print(f"    days: {len(basket_pnl)}  sharpe: {sharpe(basket_pnl):.2f}", flush=True)
+
+        with mlflow.start_run(run_name=f"basket_{basket_name}"):
+            mlflow.set_tag("split", "test")
+            mlflow.set_tag("strategy", f"basket_{basket_name}")
+            mlflow.set_tag("basket_strategies", ",".join(basket_strats))
+            mlflow.log_param("train_start", str(TRAIN_START))
+            mlflow.log_param("train_end", str(TRAIN_END))
+            mlflow.log_param("test_start", str(TEST_START))
+            mlflow.log_param("test_end", str(TEST_END))
+            _log_basket(mlflow, basket_pnl)
+            mlflow.log_artifact(str(test_pnl_path))
 
     print("\n=== Done ===", flush=True)
 
