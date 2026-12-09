@@ -54,6 +54,10 @@ BASKETS = {
     "equal_weight": ["call_spread", "put_spread", "iron_condor", "iron_butterfly"],
 }
 
+# Strategies where the classifier decides trade vs. no-trade (base direction only).
+# For these, direction=-1 means skip rather than trade the mirror.
+BASE_ONLY = {"iron_condor", "iron_butterfly"}
+
 PANELS = {
     "A": ["SPX_lrv"],
     "B": ["SPX_lrv", "SPX_lrv_skew"],
@@ -64,7 +68,7 @@ PANELS = {
 FEATURE_COLS = [
     "iv", "isk", "slope_up", "slope_dn",
     "gex_B", "gex_mkt", "flow_R", "liq_T",
-    "SPX_lret", "SPX_lrv", "SPX_lrv_skew",
+    "SPX_lrv", "SPX_lrv_skew",
     "pnl_l1", "pnl_mean5_l1", "pnl_std5_l1",
 ]
 
@@ -117,7 +121,8 @@ def price_strategy(entry: pd.DataFrame, spot: float, spx_close: float, legs: lis
         gross += sign * (exit_val - entry_mid)
 
     gross_pct = gross / spot * 100
-    fee_pct = n_legs * FEE_PER_LEG / spot * 100
+    # FEE_PER_LEG is per contract; SPXW has a 100x multiplier, so fee per unit = FEE_PER_LEG / 100
+    fee_pct = n_legs * FEE_PER_LEG / (100 * spot) * 100
     net_pct = gross_pct - fee_pct
 
     return {"gross_pnl": gross_pct, "net_pnl": net_pct}
@@ -427,6 +432,32 @@ def sharpe(series: pd.Series) -> float:
     return float(s.mean() / s.std() * np.sqrt(252))
 
 
+def max_drawdown(series: pd.Series) -> float:
+    """Peak-to-trough decline of cumulative PNL. Returns most negative value (<=0)."""
+    s = series.dropna()
+    if len(s) < 2:
+        return np.nan
+    cum = s.cumsum()
+    return float((cum - cum.cummax()).min())
+
+
+def max_drawdown_duration(series: pd.Series) -> int:
+    """Longest number of days spent below a prior cumulative peak (not yet recovered)."""
+    s = series.dropna()
+    if len(s) < 2:
+        return 0
+    cum = s.cumsum()
+    underwater = cum < cum.cummax()
+    max_dur, cur_dur = 0, 0
+    for v in underwater:
+        if v:
+            cur_dur += 1
+            max_dur = max(max_dur, cur_dur)
+        else:
+            cur_dur = 0
+    return max_dur
+
+
 def sig_stars(pval: float) -> str:
     if pval < 0.01:
         return "***"
@@ -530,6 +561,7 @@ def run_walkforward(model_df: pd.DataFrame) -> pd.DataFrame:
                 "y": int(row["y"]),
                 "pred": np.nan,
                 "p_hat": np.nan,
+                "gross_pnl": row["gross_pnl"],
                 "net_pnl": row["net_pnl"],
                 "signed_pnl": np.nan,
             }
@@ -555,9 +587,13 @@ def run_walkforward(model_df: pd.DataFrame) -> pd.DataFrame:
 
             p_hat = float(clf.predict_proba(X_row_sc)[0, 1])
             direction = 1 if p_hat > 0.5 else -1
-            signed_pnl = direction * float(row["net_pnl"])
-
-            base.update({"pred": direction, "p_hat": p_hat, "signed_pnl": signed_pnl})
+            fee_pct = float(row["gross_pnl"]) - float(row["net_pnl"])
+            if direction == -1 and strategy in BASE_ONLY:
+                # Skip: classifier predicts loss, do not trade
+                base.update({"pred": direction, "p_hat": p_hat})
+            else:
+                signed_pnl = direction * float(row["gross_pnl"]) - fee_pct
+                base.update({"pred": direction, "p_hat": p_hat, "signed_pnl": signed_pnl})
             wf_rows.append(base)
 
     wf_df = pd.DataFrame(wf_rows)
@@ -579,6 +615,8 @@ def _log_uncond(mlflow, pnl_strat: pd.DataFrame) -> None:
     mlflow.log_metric("uncond_sharpe", sharpe(net))
     mlflow.log_metric("uncond_worst_day", float(net.min()))
     mlflow.log_metric("uncond_edge", float(net.mean()))
+    mlflow.log_metric("uncond_max_drawdown", max_drawdown(net))
+    mlflow.log_metric("uncond_max_dd_duration", max_drawdown_duration(net))
 
 
 def apply_bh(reg_results: dict, fdr: float = 0.10) -> dict:
@@ -622,6 +660,8 @@ def _log_cond(mlflow, wf_strat: pd.DataFrame, pnl_strat: pd.DataFrame) -> None:
     mlflow.log_metric("cond_win_rate", float((cond_pnl > 0).mean()))
     mlflow.log_metric("cond_worst_day", float(cond_pnl.min()))
     mlflow.log_metric("cond_edge", float(cond_pnl.mean()))
+    mlflow.log_metric("cond_max_drawdown", max_drawdown(cond_pnl))
+    mlflow.log_metric("cond_max_dd_duration", max_drawdown_duration(cond_pnl))
     mlflow.log_metric("long_share", float((traded["pred"] == 1).mean()))
 
     # Unconditional over same OOS period
@@ -640,6 +680,8 @@ def _log_basket(mlflow, basket_pnl: pd.Series) -> None:
     mlflow.log_metric("cond_win_rate", float((pnl > 0).mean()))
     mlflow.log_metric("cond_worst_day", float(pnl.min()))
     mlflow.log_metric("cond_edge", float(pnl.mean()))
+    mlflow.log_metric("cond_max_drawdown", max_drawdown(pnl))
+    mlflow.log_metric("cond_max_dd_duration", max_drawdown_duration(pnl))
 
 
 # ---------------------------------------------------------------------------

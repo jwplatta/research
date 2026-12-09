@@ -38,11 +38,14 @@ _spec.loader.exec_module(_run)
 
 STRATEGIES                  = _run.STRATEGIES
 BASKETS                     = _run.BASKETS
+BASE_ONLY                   = _run.BASE_ONLY
 FEATURE_COLS                = _run.FEATURE_COLS
 build_pnl_and_option_features = _run.build_pnl_and_option_features
 build_realized_features     = _run.build_realized_features
 build_model_df              = _run.build_model_df
 sharpe                      = _run.sharpe
+max_drawdown                = _run.max_drawdown
+max_drawdown_duration       = _run.max_drawdown_duration
 
 # ---------------------------------------------------------------------------
 # Period definitions
@@ -152,6 +155,7 @@ def run_test_evaluation(train_model_df: pd.DataFrame, test_model_df: pd.DataFram
                 "y": int(row["y"]),
                 "pred": np.nan,
                 "p_hat": np.nan,
+                "gross_pnl": row["gross_pnl"],
                 "net_pnl": row["net_pnl"],
                 "signed_pnl": np.nan,
             }
@@ -164,8 +168,12 @@ def run_test_evaluation(train_model_df: pd.DataFrame, test_model_df: pd.DataFram
             X_row_sc = scaler.transform(row_feats.reshape(1, -1))
             p_hat = float(clf.predict_proba(X_row_sc)[0, 1])
             direction = 1 if p_hat > 0.5 else -1
-            signed_pnl = direction * float(row["net_pnl"])
-            base.update({"pred": direction, "p_hat": p_hat, "signed_pnl": signed_pnl})
+            fee_pct = float(row["gross_pnl"]) - float(row["net_pnl"])
+            if direction == -1 and strategy in BASE_ONLY:
+                base.update({"pred": direction, "p_hat": p_hat})
+            else:
+                signed_pnl = direction * float(row["gross_pnl"]) - fee_pct
+                base.update({"pred": direction, "p_hat": p_hat, "signed_pnl": signed_pnl})
             rows.append(base)
 
     result = pd.DataFrame(rows)
@@ -188,6 +196,8 @@ def _log_uncond(mlflow, pnl_strat: pd.DataFrame) -> None:
     mlflow.log_metric("uncond_sharpe", sharpe(net))
     mlflow.log_metric("uncond_worst_day", float(net.min()))
     mlflow.log_metric("uncond_edge", float(net.mean()))
+    mlflow.log_metric("uncond_max_drawdown", max_drawdown(net))
+    mlflow.log_metric("uncond_max_dd_duration", max_drawdown_duration(net))
 
 
 def _log_cond(mlflow, test_scored: pd.DataFrame) -> None:
@@ -201,6 +211,8 @@ def _log_cond(mlflow, test_scored: pd.DataFrame) -> None:
     mlflow.log_metric("cond_win_rate", float((cond_pnl > 0).mean()))
     mlflow.log_metric("cond_worst_day", float(cond_pnl.min()))
     mlflow.log_metric("cond_edge", float(cond_pnl.mean()))
+    mlflow.log_metric("cond_max_drawdown", max_drawdown(cond_pnl))
+    mlflow.log_metric("cond_max_dd_duration", max_drawdown_duration(cond_pnl))
     mlflow.log_metric("long_share", float((traded["pred"] == 1).mean()))
 
     # Unconditional over the same scored window (direct comparison baseline)
@@ -218,6 +230,8 @@ def _log_basket(mlflow, basket_pnl: pd.Series) -> None:
     mlflow.log_metric("cond_win_rate", float((pnl > 0).mean()))
     mlflow.log_metric("cond_worst_day", float(pnl.min()))
     mlflow.log_metric("cond_edge", float(pnl.mean()))
+    mlflow.log_metric("cond_max_drawdown", max_drawdown(pnl))
+    mlflow.log_metric("cond_max_dd_duration", max_drawdown_duration(pnl))
 
 
 # ---------------------------------------------------------------------------

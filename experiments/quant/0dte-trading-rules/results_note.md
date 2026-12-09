@@ -1,5 +1,6 @@
 ---
 created_at: 2026-12-04
+updated_at: 2026-12-08
 tags: [spxw, options, 0dte, results]
 description: Comparison tables — Vilkov results, replication results, and Panel D regression stats.
 ---
@@ -26,39 +27,73 @@ Sample: Sep 2016 – Feb 2026 (~2,300 days). Entry 10:00 ET. Expanding window, 2
 
 ## Replication — Train and Test Results
 
-Train: Jan–Sep 2026 (170 days), expanding walk-forward, 60-day burn-in. Test: Oct–Nov 2026 (38 days), model trained on full training set applied to each test day.
+Train: Jan–Sep 2026 (170 days), expanding walk-forward, 60-day burn-in, 108 post-burn-in days. First prediction ~Mar 16 2026 (day 61). Conditional model uses `sign(p̂ − 0.5)` applied every post-burn-in day: direction=+1 trades base strategy, direction=−1 trades the mirror. `signed_pnl = direction × gross_pnl − fee_pct`. Long share = fraction of days with pred=+1. Max DD in % of spot, duration in trading days.
 
-| Strategy | Train uncond Sharpe | Train cond Sharpe | Train cond win rate | Train n (uncond/cond) | Test uncond Sharpe | Test cond Sharpe | Test cond win rate | Test cond n |
-|---|---|---|---|---|---|---|---|---|
-| short_call_spread | -4.57 | -4.17 | 0.67 | 170/45 | -3.52 | +2.74 | 0.87 | 23 |
-| bear_put_spread | -2.04 | -4.21 | 0.32 | 170/28 | +0.09 | +2.85 | 0.44 | 9 |
-| bull_call_spread | -6.17 | -87.5 | 0.00 | 170/8 | -4.55 | — | 1.00 | 1 |
-| short_put_spread | -3.09 | -2.74 | 0.76 | 170/83 | -4.67 | -5.25 | 0.63 | 24 |
-| iron_condor | -5.90 | -5.97 | 0.58 | 170/36 | -6.66 | -5.76 | 0.52 | 21 |
-| iron_butterfly | -2.72 | -4.54 | 0.42 | 170/38 | -4.78 | -0.40 | 0.46 | 11 |
+Conditional signal for call_spread and put_spread: `sign(p̂ − 0.5)` applied every post-burn-in day — direction=+1 trades base, direction=−1 trades mirror. For iron_condor and iron_butterfly the classifier is used as a filter only: direction=+1 trades the base (short condor/butterfly), direction=−1 skips the day entirely.
 
-Bull_call_spread train cond Sharpe is driven by 6 predicted trades all losing — too thin to interpret. Test cond n=1 for bull_call_spread — not reported.
+**Train**
+
+| Strategy | Uncond SR | Cond SR | Cond win rate | Long share | Cond n | Cond max DD | Cond max DD dur |
+|---|---|---|---|---|---|---|---|
+| call_spread | -2.43 | +0.57 | 0.55 | 0.17 | 108 | -1.69 | 78 |
+| put_spread | +1.11 | +1.55 | 0.59 | 0.32 | 108 | -0.70 | 20 |
+| iron_condor | +2.19 | +1.53 | 0.69 | 1.00 | 96 | -1.37 | 52 |
+| iron_butterfly | +1.89 | +0.86 | 0.62 | 1.00 | 66 | -1.24 | 21 |
+
+Long share = 1.00 for condor/butterfly because when they trade, they always trade the base (short). Cond n < 108 because the classifier skips days it predicts as losses.
+
+**Test**
+
+Test: Oct–Nov 2026 (38 days), model trained on full training set applied to each test day.
+
+| Strategy | Uncond SR | Cond SR | Cond win rate | Long share | Cond n | Cond max DD | Cond max DD dur |
+|---|---|---|---|---|---|---|---|
+| call_spread | -1.92 | +3.46 | 0.72 | 0.14 | 36 | -1.07 | 4 |
+| put_spread | +2.34 | +2.25 | 0.56 | 0.50 | 36 | -1.02 | 19 |
+| iron_condor | -2.39 | +1.70 | 0.66 | 1.00 | 32 | -0.60 | 11 |
+| iron_butterfly | -2.01 | -1.31 | 0.41 | 1.00 | 17 | -0.90 | 11 |
+
+iron_butterfly underperforms on test — the classifier skips too many days (only 17 trades), and those it takes lose more than they win.
+
+### Equal-Weight Basket
+
+All four strategies combined on days where all members have a valid signal.
+
+**Train**
+
+| Basket | Days | SR | Win rate | Max DD | Max DD dur |
+|---|---|---|---|---|---|
+| equal_weight | 65 | +1.54 | 0.62 | -0.51 | 20 |
+
+**Test**
+
+| Basket | Days | SR | Win rate | Max DD | Max DD dur |
+|---|---|---|---|---|---|
+| equal_weight | 17 | -2.20 | 0.53 | -0.48 | 13 |
+
+The basket day count drops sharply (17 test days vs 36 before) because requiring all four strategies to have a valid signal on the same day is restrictive when condor/butterfly skip ~50% of days. The test basket result is too thin (17 days) to interpret. The basket design may need to relax the all-members requirement or use a different aggregation method.
+
+**Note on bugs fixed:** Two fee bugs were corrected prior to this run. (1) `signed_pnl` for direction=−1 was using `−net_pnl` (adding fees back) instead of `−gross_pnl − fee_pct`. (2) The per-leg fee was applied as $1.25/unit instead of $1.25/contract ÷ 100 multiplier = $0.0125/unit — a 100× overstatement that distorted gross edge and corrupted y labels.
 
 ---
 
 ## Panel D Regression — t-statistics
 
-OLS of daily net PNL on Panel D features, cluster-robust SEs (monthly clusters), features standardized. Significance: * p<0.10, ** p<0.05, *** p<0.01. BH column indicates whether the result survives Benjamini-Hochberg FDR correction at q<0.10 across all 96 tests. Only features with at least one significant result shown.
+OLS of daily net PNL on Panel D features, cluster-robust SEs (monthly clusters), features standardized. Significance: * p<0.10, ** p<0.05, *** p<0.01. BH column indicates whether the result survives Benjamini-Hochberg FDR correction at q<0.10 across all 64 tests (4 strategies × 4 panels × 4 features, Panel D has 10 features). Only features with at least one significant result shown.
 
-| Feature | bear_put | bull_call | iron_bfly | iron_cond | short_call | short_put | BH robust |
-|---|---|---|---|---|---|---|---|
-| SPX_lrv | -2.59*** | +1.25 | +0.78 | +0.15 | +0.37 | -0.17 | bear_put only |
-| SPX_lrv_skew | -2.62*** | -0.20 | +3.43*** | +2.57** | +0.57 | +2.31** | bear_put, iron_bfly, iron_cond, short_put |
-| gex_mkt | -1.64 | +2.14** | -1.11 | -2.12** | -2.32** | +1.63 | none |
-| liq_T | -0.59 | -0.25 | +2.04** | +1.74* | -0.41 | +3.16*** | short_put only |
-| flow_R | +1.38 | -2.14** | -1.19 | -0.29 | +0.05 | -0.09 | none |
+| Feature | put_spread | call_spread | iron_bfly | iron_cond | BH robust |
+|---|---|---|---|---|---|
+| SPX_lrv | -2.59*** | +1.25 | +0.78 | +0.15 | put_spread only |
+| SPX_lrv_skew | -2.62*** | -0.20 | +3.43*** | +2.57** | put_spread, iron_bfly, iron_cond |
+| gex_mkt | -1.64 | +2.14** | -1.11 | -2.12** | none |
+| liq_T | -0.59 | -0.25 | +2.04** | +1.74* | none |
+| flow_R | +1.38 | -2.14** | -1.19 | -0.29 | none |
 
-Features with no significant results in any strategy (iv, isk, slope_up, slope_dn, gex_B) omitted.
+Features with no significant results in any strategy (iv, isk, slope_up, slope_dn, gex_B) omitted. 12 of 64 tests survive BH at q<0.10.
 
 **Key findings:**
 
-- `SPX_lrv_skew` is the only robust signal — survives BH correction for 4 of 6 strategies with the expected signs. Bear structures load negatively (down days hurt), butterfly/condor/short_put load positively (calm directional days help). Consistent with Vilkov's finding that realized skewness dominates realized variance.
-- `liq_T` survives BH for short_put_spread only (t=+3.16, q<0.10). Tighter markets at the put spread leg strikes predict better outcomes.
-- `SPX_lrv` survives BH for bear_put_spread. Down days correlate with high realized variance, hurting bear put spreads.
-- `gex_mkt` does not survive BH despite t-stats of 2.1–2.3 for three strategies. Suggestive but not robust at 170 days.
-- `flow_R` does not survive BH. The bull_call_spread result (t=-2.14) is likely noise at this sample size.
+- `SPX_lrv_skew` is the only robust signal — survives BH correction for 3 of 4 strategies with the expected signs. Bear structures load negatively (down days hurt), butterfly/condor load positively (calm directional days help). Consistent with Vilkov's finding that realized skewness dominates realized variance.
+- `SPX_lrv` survives BH for put_spread only.
+- `gex_mkt` does not survive BH despite t-stats of 2.1–2.3 for two strategies. Suggestive but not robust at 170 days.
+- `liq_T` and `flow_R` do not survive BH. Results likely noise at this sample size.
