@@ -93,12 +93,13 @@ Diversification across strategies meaningfully improves Sharpe. Even the all-str
 
 | Vilkov feature | Status in replication |
 |---|---|
-| Put Ratio Spread, Strangle, Risk Reversal, Call Ratio Spread strategies | Not implemented: focus on spread and condor structures |
+| Put Ratio Spread, Strangle, Risk Reversal, Call Ratio Spread strategies | Not implemented: replication covers call_spread, put_spread, iron_condor, iron_butterfly only |
+| Entry time 10:00 ET | Replaced by last snapshot in [08:30, 09:30 CT] (~09:30–10:30 ET) |
 | Moneyness grid 0.98–1.02 with Akima interpolation | Replaced by delta-based strike selection |
 | Official 16:00 ET SPX close for settlement | Replaced by 14:59 CT SPX 1-min candle close |
 | 252-day OOS burn-in | Replaced by 60-day burn-in (data constraint) |
+| Rolling window conditional model | Replaced by expanding window only (data constraint) |
 | VIX-style IV integral | Replaced by ATM mid-IV approximation |
 | Semivariance-based IS | Replaced by (put_iv_0.99 - call_iv_1.01) / ATM_IV |
-| Combo fixed effects in regressions | Not used: single moneyness per strategy |
-| Rolling window conditional model | Not implemented: expanding window only |
-| Equal-weight strategy baskets | Not implemented |
+| Combo fixed effects in regressions | Not used: single delta-based config per strategy, no fixed effects |
+| Equal-weight strategy baskets | Implemented: all four strategies, non-trading days contribute 0 |
