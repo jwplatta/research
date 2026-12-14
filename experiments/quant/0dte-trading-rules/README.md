@@ -46,7 +46,7 @@ All features are lagged — each day uses prior-day values.
 |---|---|
 | `SPX_lrv` | Realized variance: $\sum_\tau r_\tau^2$, prior session 1-min log returns |
 | `SPX_lrv_skew` | Realized skewness: $\sum_\tau r_\tau^3 / RV^{3/2}$, prior session |
-| `iv` | ATM implied variance: $\left(\frac{\text{call\_iv} + \text{put\_iv}}{2 \times 100}\right)^2$ at entry snapshot |
+| `iv` | ATM implied variance: $\left(\frac{\sigma_{\text{call}} + \sigma_{\text{put}}}{2 \times 100}\right)^2$ at entry snapshot |
 | `isk` | IV skew: $\frac{IV^{put}_{0.99S} - IV^{call}_{1.01S}}{\overline{IV}_{ATM}}$ |
 | `slope_up` | Linear slope of call IV vs. moneyness over $[1.00, 1.02]$ band |
 | `slope_dn` | Linear slope of put IV vs. moneyness over $[0.98, 1.00]$ band |
