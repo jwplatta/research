@@ -69,3 +69,4 @@ secrets.env
 /trades
 data
 !data/shared
+/scripts
