@@ -12,7 +12,7 @@ class Portfolio:
 
     Fee model:
         - ``premium``: credit received (positive dollars) or debit paid (negative)
-        - ``fees``: broker fees (e.g. $1.25 × legs), always a non-negative dollar amount
+        - ``fees``: broker fees (e.g. $1.25 * legs), always a non-negative dollar amount
         - ``structure_pnl``: spread outcome only (credit captured or assignment loss), before fees
         - ``exit_pnl`` stored in trade_history = structure_pnl - entry_fees - exit_fees
     """
@@ -160,7 +160,7 @@ class Portfolio:
             key: Unique identifier for this position (e.g. ``'condor_2026-01-15'``).
             premium: Credit received (positive) or debit paid (negative), in dollars.
             fees: Entry-side broker fees in dollars (non-negative).
-            max_risk: Maximum possible loss in dollars (e.g. spread_width × 100).
+            max_risk: Maximum possible loss in dollars (e.g. spread_width * 100).
             date: Trade date.
 
         Raises:
@@ -168,7 +168,7 @@ class Portfolio:
             ValueError: If ``free_buying_power < max_risk``.
         """
         if key in self._positions:
-            raise ValueError(f"Position '{key}' is already open — cannot enter twice")
+            raise ValueError(f"Position '{key}' is already open -- cannot enter twice")
         if fees < 0:
             raise ValueError(f"fees must be non-negative, got {fees}")
         if max_risk < 0:
@@ -212,7 +212,7 @@ class Portfolio:
 
         Args:
             key: Position identifier matching a prior ``enter_position`` call.
-            structure_pnl: Spread P&L before fees (e.g. credit × 100 or -(assignment × 100)).
+            structure_pnl: Spread P&L before fees (e.g. credit * 100 or -(assignment * 100)).
             fees: Exit-side broker fees in dollars (0 if expiring worthless).
             date: Trade date.
 
@@ -221,7 +221,7 @@ class Portfolio:
             ValueError: If ``fees`` is negative.
         """
         if key not in self._positions:
-            raise KeyError(f"Cannot exit '{key}' — position not found in open positions")
+            raise KeyError(f"Cannot exit '{key}' -- position not found in open positions")
         if fees < 0:
             raise ValueError(f"fees must be non-negative, got {fees}")
 
@@ -247,7 +247,7 @@ class Portfolio:
                 break
         else:
             raise RuntimeError(
-                f"trade_history has no open record for '{key}' — this is a bug"
+                f"trade_history has no open record for '{key}' -- this is a bug"
             )
 
     def record_equity(self, timestamp: datetime) -> None:

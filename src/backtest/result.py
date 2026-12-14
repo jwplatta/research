@@ -1,4 +1,4 @@
-"""BacktestResult — generates charts and summary CSVs from a completed strategy run."""
+"""BacktestResult -- generates charts and summary CSVs from a completed strategy run."""
 
 import logging
 import math
@@ -16,10 +16,10 @@ class BacktestResult:
     """Writes all outputs for a completed backtest run.
 
     Outputs saved to ``out_dir``:
-    - ``{name}_equity.png``       — equity curve chart
-    - ``{name}_drawdown.png``     — drawdown chart
-    - ``{name}_trades.csv``       — one row per trade
-    - ``{name}_summary.csv``      — aggregate metrics
+    - ``{name}_equity.png``       -- equity curve chart
+    - ``{name}_drawdown.png``     -- drawdown chart
+    - ``{name}_trades.csv``       -- one row per trade
+    - ``{name}_summary.csv``      -- aggregate metrics
     """
 
     def __init__(self, strategy, out_dir: str | Path, log: logging.Logger) -> None:
@@ -33,7 +33,7 @@ class BacktestResult:
         name = self.strategy.name
 
         if not portfolio.equity_history:
-            self.log.warning("equity_history is empty for '%s' — skipping outputs", name)
+            self.log.warning("equity_history is empty for '%s' -- skipping outputs", name)
             return
 
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -50,7 +50,7 @@ class BacktestResult:
             self.log.warning("Missing position marks: equity charts and summary unavailable")
             return
 
-        # equity_history stores (datetime, equity) per bar — aggregate to daily close
+        # equity_history stores (datetime, equity) per bar -- aggregate to daily close
         eh = pd.DataFrame(portfolio.equity_history, columns=["ts", "equity"])
         eh["date"] = pd.to_datetime(eh["ts"]).dt.date
         daily = eh.groupby("date")["equity"].last().reset_index()
@@ -66,7 +66,7 @@ class BacktestResult:
         unclosed = [t for t in portfolio.trade_history if t["closed_at"] is None]
         if unclosed:
             self.log.warning(
-                "%d position(s) still open at end of backtest — exit_pnl not finalized",
+                "%d position(s) still open at end of backtest -- exit_pnl not finalized",
                 len(unclosed),
             )
 

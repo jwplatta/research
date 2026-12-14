@@ -61,7 +61,7 @@ class TestPortfolio:
         assert trade["is_winner"] is True
 
     def test_credit_spread_full_assignment(self):
-        """Credit spread fully assigned: structure_pnl = -(spread_width × multiplier)."""
+        """Credit spread fully assigned: structure_pnl = -(spread_width * multiplier)."""
         p = Portfolio(10_000.0)
         p.enter_position("pos1", premium=200.0, fees=5.0, max_risk=2_000.0, timestamp=_ts(10))
         # Full 20-pt spread assigned: structure_pnl = -(20 * 100) = -2000
@@ -71,7 +71,7 @@ class TestPortfolio:
         assert trade["is_winner"] is False
 
     def test_credit_spread_partial_loss(self):
-        """Credit spread partially assigned: structure_pnl = -(partial_loss × multiplier)."""
+        """Credit spread partially assigned: structure_pnl = -(partial_loss * multiplier)."""
         p = Portfolio(10_000.0)
         p.enter_position("pos1", premium=200.0, fees=5.0, max_risk=2_000.0, timestamp=_ts(10))
         # 5-pt assignment out of 20-pt spread: structure_pnl = -(5 * 100) = -500
@@ -147,7 +147,7 @@ class TestPortfolio:
 # ---------------------------------------------------------------------------
 
 class _NullStrategy(Strategy):
-    """Strategy that does nothing — used to verify template method behaviour."""
+    """Strategy that does nothing -- used to verify template method behaviour."""
     def __init__(self):
         super().__init__()
         self.name = "null"
@@ -160,7 +160,7 @@ class _NullStrategy(Strategy):
 
 
 class _ErrorStrategy(Strategy):
-    """Strategy whose _step() raises — record_equity should NOT be called."""
+    """Strategy whose _step() raises -- record_equity should NOT be called."""
     def __init__(self):
         super().__init__()
         self.name = "error"
@@ -182,7 +182,7 @@ class TestStrategyTemplateMethod:
 
     def test_portfolio_not_injected_raises(self):
         s = _NullStrategy()
-        # portfolio is None — step() should raise AssertionError
+        # portfolio is None -- step() should raise AssertionError
         with pytest.raises(AssertionError):
             s.step({}, _ts(10))
 
@@ -195,7 +195,7 @@ class TestStrategyTemplateMethod:
 
 
 # ---------------------------------------------------------------------------
-# BacktestEngine — validation and run-dir naming
+# BacktestEngine -- validation and run-dir naming
 # ---------------------------------------------------------------------------
 
 class TestBacktestEngineValidation:
@@ -224,7 +224,7 @@ class TestBacktestEngineValidation:
 
 
 # ---------------------------------------------------------------------------
-# BacktestEngine — no-lookahead bucket slicing
+# BacktestEngine -- no-lookahead bucket slicing
 # ---------------------------------------------------------------------------
 
 class TestPointInTimeSlicing:
