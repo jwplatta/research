@@ -1,11 +1,24 @@
+---
+created_at: 2026-12-14
+tags: [backtest, options]
+description: Portfolio accounting and strategy authoring notes for the backtest harness.
+---
+
 # Backtest Authoring Guide
+
+For the current engine API and important timing and equity limitations, see
+[`notes/backtest_harness.md`](notes/backtest_harness.md).
 
 Notes on how to correctly write strategies using the `src/backtest/` harness.
 Add to the gotchas section whenever something bites us.
 
 ---
 
-## Portfolio Model
+## Legacy Portfolio Model
+
+The API below is retained for existing strategies and does not mark open
+positions to market. For the instrument-level position API, see the harness
+note linked above.
 
 The `Portfolio` class tracks cash and open positions. Understanding the flow is critical to
 getting correct P&L.
@@ -18,7 +31,7 @@ portfolio.enter_position(key, premium=credit * MULTIPLIER, fees=entry_fees, max_
 
 - `premium` (positive = credit received) is **immediately added to cash**
 - `max_risk` is reserved from buying power but does NOT reduce cash
-- Equity during the trade = `cash + sum(open premiums)` — the open premium is carried at entry value
+- Equity during the trade = `cash - sum(signed open premiums)` — the position is carried at entry value
   (no mark-to-market)
 
 ### Exit

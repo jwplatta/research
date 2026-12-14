@@ -1,6 +1,10 @@
 """Portfolio state tracker for backtest harness."""
 
 from datetime import datetime
+from math import isfinite, nan
+from uuid import uuid4
+
+from backtest.positions import Instrument, Leg, Position
 
 
 class Portfolio:
@@ -17,6 +21,8 @@ class Portfolio:
         self._cash: float = start_cash
         # {key: {'premium': float, 'entry_fees': float, 'max_risk': float, 'opened_at': datetime}}
         self._positions: dict[str, dict] = {}
+        self._holdings: dict[str, Position] = {}
+        self._marks: dict[Instrument, float | None] = {}
         self.trade_history: list[dict] = []
         self.equity_history: list[tuple[datetime, float]] = []
 
@@ -33,17 +39,108 @@ class Portfolio:
     def free_buying_power(self) -> float:
         """Cash minus maximum risk committed by open positions."""
         committed = sum(p["max_risk"] for p in self._positions.values())
+        committed += sum(p.max_risk for p in self._holdings.values())
         return self._cash - committed
 
     @property
     def current_equity(self) -> float:
-        """Mark-to-open equity: cash plus premium still at risk in open positions.
+        """Cash plus current instrument marks; legacy positions use entry value.
 
-        Open positions are carried at their entry premium (no mark-to-market).
-        For credit strategies this means equity = cash + (credit still on the table).
+        Returns NaN if any instrument-level position lacks a current mark.
         """
         open_premium = sum(p["premium"] for p in self._positions.values())
-        return self._cash + open_premium
+        value = self._cash - open_premium
+        for position in self._holdings.values():
+            for leg in position.legs:
+                price = self._marks.get(leg.instrument)
+                if price is None:
+                    return nan
+                value += leg.quantity * leg.instrument.multiplier * price
+        return value
+
+    @property
+    def open_positions(self) -> tuple[Position, ...]:
+        return tuple(self._holdings.values())
+
+    def get_position(self, position_id: str) -> Position:
+        return self._holdings[position_id]
+
+    @staticmethod
+    def _cash_value(legs: tuple[Leg, ...], prices: dict[Instrument, float]) -> float:
+        total = 0.0
+        for leg in legs:
+            if leg.instrument not in prices:
+                raise ValueError(f"Missing fill price for {leg.instrument}")
+            price = prices[leg.instrument]
+            if not isfinite(price) or price < 0:
+                raise ValueError(f"Invalid fill price for {leg.instrument}: {price}")
+            total += leg.quantity * leg.instrument.multiplier * price
+        return total
+
+    def open_position(self, legs: list[Leg], prices: dict[Instrument, float],
+                      fees: float, max_risk: float, timestamp: datetime) -> str:
+        legs = tuple(legs)
+        if not legs or len({leg.instrument for leg in legs}) != len(legs):
+            raise ValueError("Position requires distinct legs")
+        expirations = {leg.instrument.expiration for leg in legs
+                       if leg.instrument.kind == "option"}
+        if len(expirations) > 1:
+            raise ValueError("Option positions with multiple expiration dates are not supported yet")
+        if not isfinite(fees) or fees < 0 or not isfinite(max_risk) or max_risk < 0:
+            raise ValueError("fees and max_risk must be finite and non-negative")
+        if self.free_buying_power < max_risk:
+            raise ValueError("Insufficient buying power")
+        entry_cash_flow = -self._cash_value(legs, prices)
+        position_id = uuid4().hex
+        position = Position(position_id, legs, timestamp, tuple(float(prices[leg.instrument]) for leg in legs),
+                            entry_cash_flow, fees, max_risk)
+        self._cash += entry_cash_flow - fees
+        self._holdings[position_id] = position
+        # Entry fills are not necessarily current marks.
+        for leg in legs:
+            self._marks.pop(leg.instrument, None)
+        self.trade_history.append({
+            "key": position_id, "opened_at": timestamp, "closed_at": None,
+            "legs": legs, "entry_prices": position.entry_prices, "exit_prices": None,
+            "premium": entry_cash_flow, "entry_fees": fees, "exit_fees": None,
+            "total_fees": None, "max_risk": max_risk, "structure_pnl": None,
+            "exit_pnl": None, "is_winner": None,
+        })
+        return position_id
+
+    def close_position(self, position_id: str, prices: dict[Instrument, float],
+                       fees: float, timestamp: datetime, close_reason: str = "trade") -> None:
+        position = self._holdings[position_id]
+        if not isfinite(fees) or fees < 0:
+            raise ValueError("fees must be finite and non-negative")
+        close_cash_flow = self._cash_value(position.legs, prices)
+        record = next(t for t in self.trade_history
+                      if t["key"] == position_id and t["closed_at"] is None)
+        net_pnl = position.entry_cash_flow + close_cash_flow - position.entry_fees - fees
+        self._cash += close_cash_flow - fees
+        del self._holdings[position_id]
+        record.update(closed_at=timestamp, exit_fees=fees, close_reason=close_reason,
+                      exit_prices=tuple(float(prices[leg.instrument]) for leg in position.legs),
+                      total_fees=position.entry_fees + fees,
+                      structure_pnl=close_cash_flow, exit_pnl=net_pnl,
+                      is_winner=net_pnl > 0)
+
+    def mark_positions(self, price_provider, data_slice, timestamp: datetime) -> None:
+        """Replace all marks from the injected provider for this step.
+
+        A provider returns a finite non-negative price or None for each instrument.
+        Missing marks are never carried forward implicitly.
+        """
+        instruments = {leg.instrument for p in self._holdings.values() for leg in p.legs}
+        marks = {}
+        for instrument in instruments:
+            price = None if price_provider is None else price_provider(instrument, data_slice, timestamp)
+            if price is not None:
+                if not isfinite(price) or price < 0:
+                    raise ValueError(f"Invalid mark for {instrument}: {price}")
+                price = float(price)
+            marks[instrument] = price
+        self._marks = marks
 
     # ------------------------------------------------------------------
     # Mutations

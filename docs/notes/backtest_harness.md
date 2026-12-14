@@ -1,155 +1,98 @@
-# Backtest Harness
-
-## Status: Implemented and running
-
-Built in `src/backtest/`. Verification backtest at `backtests/iron_condor_verify.py`.
-Run with: `uv run python backtests/iron_condor_verify.py`
-Outputs to: `./tmp/backtests/` (charts, CSVs, log file)
-
-**Next task**: re-run the verification backtest and confirm it's clean end-to-end.
-
+---
+created_at: 2026-12-14
+tags: [backtest, options]
+description: Current backtest harness API, timing semantics, limitations, and experiment usage.
 ---
 
-## Module Structure
+# Backtest harness
 
-```
-src/backtest/
-  __init__.py        — exports BacktestEngine, Strategy, Portfolio, BacktestResult, get_logger
-  engine.py          — BacktestEngine: loads data, iterates bars, calls strategy.step()
-  strategy.py        — Strategy ABC: template method, _step() is what subclasses implement
-  portfolio.py       — Portfolio: tracks cash, positions, trade_history, equity_history
-  result.py          — BacktestResult: writes charts + CSVs after a run
-  logger.py          — configure(): sets up file + stderr handlers, one log file per run
-  charts/
-    equity_curve.py  — plot_equity_curve(dates, equity, out_dir, baseline, title)
-    drawdown.py      — plot_drawdown(dates, equity, out_dir, title)
-backtests/
-  iron_condor_verify.py  — verification strategy: 0DTE SPXW iron condor, ~7-delta, 20pt wide
-```
+The harness in `src/backtest/` drives strategies over datasets and writes trade,
+summary, and chart artifacts. It does not perform option pricing or infer implied
+volatility. The implementation is the authority if older examples or repository
+instructions disagree with this document.
 
----
+## Components and lifecycle
 
-## How It Works
+- `Strategy`: subclass it, set `name`, `start_portfolio_amt`, and `datasets`,
+  and implement `_step(data_slice, timestamp)`. `step()` calls `_step()` and
+  then records equity. Do not override `step()`.
+- `BacktestEngine`: constructs the portfolio, opens datasets, calls
+  `load_day(date)` for each calendar day in `[start_date, end_date)`, skips a
+  day if any dataset returns `None`, and closes datasets after iteration.
+- `Portfolio`: records cash, reserved risk, open positions, closed trades, and
+  equity snapshots. Strategies are responsible for entries and exits.
+- `BacktestResult`: aggregates equity to the last recorded value per day and
+  writes charts, trade CSV, and summary CSV. `run()` returns `None`;
+  `BacktestResult(strategy, out_dir, logger).summary_as_dict()` can read the
+  resulting portfolio. No output is produced when equity history is empty.
+- `logger` and `charts/`: provide logging and plots. Each run creates a
+  timestamped directory inside `out_dir` for its log and artifacts.
 
-### BacktestEngine
+Datasets implement `open(start, end)`, `load_day(trade_date)`, and `close()`;
+see `src/data/Dataset.py` and `src/datasets/`. Streaming datasets can load only
+the needed day and columns. The engine does not infer a calendar from data.
+Dataset opening happens before the cleanup `try` block: an error during `open`
+can leave an earlier dataset open. Day and bucket skips are logged at DEBUG.
 
-```python
-BacktestEngine(strategy, start_date, end_date, out_dir, bar_size)
-```
+## Timing and lookahead
 
-- `bar_size` options: `'1min'`, `'5min'`, `'30min'`, `'60min'`, `'1d'`
-- On `run()`:
-  1. Configures logger → `out_dir/{strategy_name}_{timestamp}.log`
-  2. Injects `strategy.portfolio = Portfolio(strategy.start_portfolio_amt)`
-  3. Injects `strategy.log = log`
-  4. Loads all `'local'` sources upfront (full date range)
-  5. Builds `{date: uri}` maps for all `'minio'` sources
-  6. Builds trading day calendar from local source index dates
-  7. For each trading day:
-     - Loads minio data for that day; logs WARNING + skips day if any minio source missing
-     - If `bar_size='1d'`: calls `strategy.step(full_day_slice, timestamp=09:30)`
-     - If intraday: iterates RTH buckets (9:30–16:00 in bar_size steps); for each bucket slices all sources to `sampled_at < bucket_end` (no lookahead); logs DEBUG + skips bucket if any source has no data yet; calls `strategy.step(bucket_slice, timestamp=bucket_start)`
-  8. After loop: `BacktestResult(strategy, out_dir, log).build()`
+Supported bar sizes are `1min`, `5min`, `30min`, and `1d`. Times are
+America/New_York. Intraday buckets span 09:30 to 16:00; each step is labeled
+with the bucket **end** and receives cumulative rows with `sampled_at` or a
+timezone-aware index at or before that time. The first 5-minute step is at
+09:35. Frames without a recognized timestamp form are rejected.
+Empty bucket slices are skipped. Dataset timestamps and the availability of
+completed candle bars need to be checked independently.
 
-### Strategy ABC
+Daily mode passes observations up to 16:00 at 16:00. Sessions are
+fixed to 16:00; the engine does not model holidays or early closes itself.
 
-```python
-class MyStrategy(Strategy):
-    def __init__(self):
-        super().__init__()
-        self.name = "my_strategy"
-        self.start_portfolio_amt = 10_000
-        self.data_sources = {
-            'spxw_options': {'type': 'minio', 'root': 'SPXW', 'provider': 'schwab'},
-            'spx_1min':     {'type': 'local', 'loader': 'spx_1min'},
-        }
+## Portfolio accounting and position IDs
 
-    def _step(self, data_slice, timestamp):
-        # implement strategy logic here
-        # self.portfolio and self.log are both available
-        ...
-```
+For instrument-level accounting, construct `Instrument` and `Leg` objects and
+open a group with `portfolio.open_position(legs, prices, fees, max_risk,
+timestamp)`. Quantities are positive for long holdings and negative for short
+holdings; set the contract multiplier explicitly (normally 100 for US equity
+options). The price mapping contains per-unit fill prices. The returned position
+ID identifies its immutable legs and entry prices via `get_position(id)`.
+Option legs within a position must have the same expiration; positions with
+multiple option expiration dates are not yet supported.
+`close_position(id, prices, fees, timestamp)` closes the entire group at the
+supplied per-leg fill prices. The portfolio records cash flows and net P&L.
 
-- Subclasses implement `_step()`, **not** `step()`
-- `step()` is a non-abstract template method: calls `_step()` then `self.portfolio.record_equity(timestamp)` unconditionally — equity is recorded on every bar even if `_step()` does nothing
-- `self.portfolio` and `self.log` are injected by the engine before `run()` starts
+Pass `price_provider` to `BacktestEngine`. It is a callable taking
+`(instrument, data_slice, timestamp)` and returning a current per-unit mark or
+`None`. It must use only observations available at the timestamp and should
+apply the intended freshness rules. The strategy sees marks before its step;
+positions are marked again after the step and then equity is recorded. Marks
+and execution fills are independent.
 
-### Portfolio
+For cash-settled options, set `settlement="cash"` on each option instrument
+and provide `settlement_provider(instrument, data_slice, timestamp)` to the
+engine. At 16:00 ET on expiration day, the engine invokes
+`backtest.expiration.settle_expired_options` before the strategy step. The
+provider returns the underlying's settlement value (or `None` if unavailable);
+the module calculates leg intrinsic values and closes the position with zero
+settlement fees. Missing values, missed expiration, physical or
+unspecified settlement, and positions mixing options with equities raise an
+error. Early-close sessions and options with other settlement times are not
+modeled. Expired positions left open at the end of the run also raise an error.
 
-```python
-portfolio.enter_position(key, premium, fees, max_risk, timestamp)
-portfolio.exit_position(key, structure_pnl, fees, timestamp)
-portfolio.record_equity(timestamp)   # called automatically by Strategy.step()
-```
+Equity is cash plus the signed market value of all instrument-level legs. A
+missing mark makes that step's equity NaN, without silently carrying an old
+price. If any step has unavailable equity, trade output is saved, but the
+summary and equity charts are omitted. The per-step equity CSV includes missing
+values. The provider determines mark conventions;
+last trades, midpoints, and executable prices have different meanings.
 
-- **`premium`**: credit received (positive) or debit paid (negative), in dollars
-- **`fees`**: broker fees — use `$1.25 × legs` for Schwab; tracked separately from structure P&L
-- **`max_risk`**: `SPREAD_WIDTH * MULTIPLIER` (gross max loss, not net of credit)
-- **`structure_pnl`**: spread outcome only (before fees); fees tracked separately on trade record
-- **`free_buying_power`**: `cash - sum(max_risk for open positions)`
-- **`equity_history`**: `list[tuple[datetime, float]]` — one entry per bar; `result.py` aggregates to daily for charts
-- **`trade_history`** fields: `key, opened_at, closed_at, premium, entry_fees, exit_fees, total_fees, max_risk, structure_pnl, exit_pnl, is_winner`
+The previous `enter_position` / `exit_position` cash-flow API remains available
+for existing strategies, but those positions carry entry value rather than
+current marks. `open_positions` and `get_position` describe the new
+instrument-level positions only. Existing strategies must migrate to the new
+API and use a price provider before their open positions are marked to market.
 
-### Data Sources
-
-```python
-# MinIO (SPXW options from tractatus-lakehouse bucket)
-{'type': 'minio', 'root': 'SPXW', 'provider': 'schwab'}
-
-# Local (SPX/VIX candles from tickrake ibkr-paper parquets)
-{'type': 'local', 'loader': 'spx_1min'}   # ~/.tickrake/data/candles/ibkr-paper/1min/
-# loader options: 'spx_1min', 'spx_5min', 'vix_5min', 'vix9d_1min'
-
-# Local (arbitrary parquet file)
-{'type': 'local', 'path': '/absolute/path/to/file.parquet'}
-```
-
-### Logging
-
-- `configure_logger(out_dir, strategy_name)` → creates `out_dir/{name}_{ts}.log`
-- `INFO`/`WARNING` → file + stderr; `DEBUG` → file only (intraday bucket skips go to DEBUG)
-- Strategies use `self.log.info(...)` / `self.log.debug(...)` for trace output
-
-### BacktestResult outputs
-
-All written to `out_dir/`:
-- `{name}_YYYYMMDD_HHMMSS.png` — equity curve
-- `{name}_YYYYMMDD_HHMMSS_drawdown.png` — drawdown chart
-- `{name}_trades.csv` — one row per trade (open + close)
-- `{name}_summary.csv` — sharpe, edge, win_rate, max_drawdown_pct/amt/duration, avg_win/loss, trade_count, days_not_traded, ending_portfolio_amt/profit
-
----
-
-## Verification Backtest (`backtests/iron_condor_verify.py`)
-
-**Strategy**: 0DTE SPXW iron condor
-- Entry: 10:00–10:30 ET bucket (`bar_size='30min'`, `ENTRY_BUCKET = time(10, 0)`)
-- Short ~7-delta call + put (`DELTA_TARGET=0.07`, `DELTA_RANGE=(0.05, 0.10)`)
-- 20-point wide spreads (`SPREAD_WIDTH=20`)
-- Min net credit: $1.00
-- 4 legs × $1.25 Schwab fee = $5.00 entry fees
-- Settlement: SPX 1-min candle close at or before 16:00 (not options `underlying_price`)
-- Exit at EOD expiration (0 exit fees)
-- Max risk: `SPREAD_WIDTH * MULTIPLIER = $2,000`
-
-**Data sources**:
-- `spxw_options`: minio, SPXW, schwab
-- `spx_1min`: local, tickrake ibkr-paper 1-min SPX candles
-
-**Key implementation notes**:
-- Strategy tracks `_open_trade` state across buckets — enter at 10:00, check exit at every subsequent bucket, settle at EOD
-- Engine iterates all 30-min buckets regardless of whether the strategy acts; the strategy guard (`_open_trade is not None`) prevents double entry
-- Exit conditions checked every bucket: TP when cost-to-close ≤ 25% of entry credit, SL when cost-to-close ≥ 4× entry credit
-- EOD settlement at 15:30 bucket (bucket_end = 16:00): engine provides candles sliced to `index < 16:00`, so `iloc[-1]` is the 15:59 SPX close — the correct 0DTE settlement proxy
-- Expiry filter: `pd.to_datetime(opts["expiration_date"]).dt.date == trade_date` (not string comparison)
-- Long legs looked up by exact strike (`short_strike ± SPREAD_WIDTH`); returns if either missing
-- **No `before_time`** on minio source — options data needed all day for exit checks; `columns` projection limits I/O to the 6 fields the strategy uses
-
-**Dec 2025 data gap**: minio files missing for Dec 1–17 2025 and late Feb 2026 — these are logged as WARNING and skipped. Data starts flowing from Dec 18/19 2025.
-
----
-
-## Known Issues / Watch Points
-
-- **100% win rate in Dec 2025–Feb 2026**: the ~7-delta iron condor has very wide strikes (call ~200 pts OTM, put ~325+ pts OTM on SPX ~6900–7000). SPX didn't breach either side in this period. This is a property of the market, not a bug.
-- **`sys.path.insert(0, 'src')`**: backtests add `src/` to path at runtime since `src` is not a package (consistent with `scripts/` pattern in this repo).
+The summary uses daily dollar equity changes for its annualized Sharpe-like
+ratio, rather than percentage returns. Drawdown begins at the first recorded
+daily equity, not necessarily starting capital. `days_not_traded` counts unique
+entry timestamps for closed trades rather than unique calendar dates, so it can
+be incorrect with multiple entries on one day.

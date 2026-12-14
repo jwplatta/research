@@ -48,7 +48,7 @@ class TestPortfolio:
         p.enter_position("pos1", premium=200.0, fees=5.0, max_risk=2_000.0, timestamp=_ts(10))
         assert p.free_cash == 10_195.0           # 10000 + 200 credit - 5 fees
         assert p.free_buying_power == 8_195.0    # free_cash - 2000 max_risk
-        assert p.current_equity == 10_395.0      # free_cash + 200 premium still open
+        assert p.current_equity == 9_995.0  # credit offsets the short position value
 
     def test_credit_spread_expires_worthless(self):
         """Credit spread: premium already in cash; structure_pnl=0 (no assignment)."""
@@ -84,10 +84,20 @@ class TestPortfolio:
         """Debit spread: negative premium at entry, positive structure_pnl at exit."""
         p = Portfolio(10_000.0)
         p.enter_position("pos1", premium=-300.0, fees=5.0, max_risk=2_000.0, timestamp=_ts(10))
+        assert p.current_equity == pytest.approx(9_995.0)
         p.exit_position("pos1", structure_pnl=800.0, fees=5.0, timestamp=_ts(16))
+        assert p.current_equity == pytest.approx(10_490.0)
         trade = p.trade_history[0]
         assert trade["exit_pnl"] == pytest.approx(490.0)       # -300 + 800 - 5 - 5
         assert trade["is_winner"] is True
+
+    def test_equity_with_open_credit_and_debit(self):
+        p = Portfolio(10_000.0)
+        p.enter_position("credit", premium=200.0, fees=5.0, max_risk=1_000.0, timestamp=_ts(10))
+        p.enter_position("debit", premium=-300.0, fees=5.0, max_risk=1_000.0, timestamp=_ts(10))
+        assert p.current_equity == pytest.approx(9_990.0)
+        p.exit_position("credit", structure_pnl=-50.0, fees=5.0, timestamp=_ts(16))
+        assert p.current_equity == pytest.approx(10_135.0)
 
     def test_exit_releases_buying_power(self):
         p = Portfolio(10_000.0)
@@ -195,32 +205,6 @@ class TestBacktestEngineValidation:
         with pytest.raises(ValueError, match="bar_size"):
             BacktestEngine(s, date(2026, 1, 1), date(2026, 2, 1), bar_size="2min")
 
-    def test_unknown_source_type_raises(self):
-        from backtest.engine import BacktestEngine
-
-        class BadSource(Strategy):
-            def __init__(self):
-                super().__init__()
-                self.name = "bad"
-                self.data_sources = {"x": {"type": "redis"}}
-            def _step(self, data_slice, timestamp): pass
-
-        with pytest.raises(ValueError, match="unknown type"):
-            BacktestEngine(BadSource(), date(2026, 1, 1), date(2026, 2, 1))
-
-    def test_unknown_local_loader_raises(self):
-        from backtest.engine import BacktestEngine
-
-        class BadLoader(Strategy):
-            def __init__(self):
-                super().__init__()
-                self.name = "bad"
-                self.data_sources = {"x": {"type": "local", "loader": "nonexistent_loader"}}
-            def _step(self, data_slice, timestamp): pass
-
-        with pytest.raises(ValueError, match="loader"):
-            BacktestEngine(BadLoader(), date(2026, 1, 1), date(2026, 2, 1))
-
     def test_run_dir_created_under_out_dir(self, tmp_path):
         """run() must create a {strategy_name}_{timestamp} subfolder."""
         from unittest.mock import patch
@@ -231,9 +215,7 @@ class TestBacktestEngineValidation:
                                 out_dir=tmp_path, bar_size="1d")
 
         # Patch data loading so run() completes without real data
-        with patch.object(engine, "_load_local_sources", return_value={}), \
-             patch.object(engine, "_build_minio_uri_maps", return_value={}), \
-             patch.object(engine, "_build_trading_days", return_value=[]):
+        with patch.object(engine, "_build_trading_days", return_value=[]):
             engine.run()
 
         subdirs = [d for d in tmp_path.iterdir() if d.is_dir()]
@@ -245,29 +227,33 @@ class TestBacktestEngineValidation:
 # BacktestEngine — no-lookahead bucket slicing
 # ---------------------------------------------------------------------------
 
-class TestNookaheadSlicing:
-    """Verify the engine's intraday bucket slicing enforces sampled_at < bucket_end."""
-
-    def _make_df(self, times: list[tuple[int, int]]) -> pd.DataFrame:
-        rows = [{"sampled_at": datetime(2026, 1, 15, h, m, tzinfo=TZ), "value": i}
-                for i, (h, m) in enumerate(times)]
-        return pd.DataFrame(rows)
-
-    def test_bucket_excludes_data_at_bucket_end(self):
-        """Data sampled exactly at bucket_end must NOT be visible in that bucket."""
+class TestPointInTimeSlicing:
+    @pytest.mark.parametrize("indexed", [False, True])
+    def test_step_at_bucket_end_includes_boundary_and_excludes_future(self, indexed):
+        import logging
         from backtest.engine import BacktestEngine
-        from datetime import timedelta
 
-        df = self._make_df([(9, 30), (10, 0), (10, 30)])
-        # Bucket 10:00–10:30: sampled_at < 10:30 → should include 9:30 and 10:00 rows only
-        bucket_end = datetime(2026, 1, 15, 10, 30, tzinfo=TZ)
-        sliced = df[df["sampled_at"] < bucket_end]
-        assert len(sliced) == 2
-        assert all(sliced["sampled_at"] < bucket_end)
+        class Capture(Strategy):
+            def __init__(self):
+                super().__init__()
+                self.calls = []
 
-    def test_bucket_includes_data_just_before_bucket_end(self):
-        df = self._make_df([(10, 29), (10, 30)])
-        bucket_end = datetime(2026, 1, 15, 10, 30, tzinfo=TZ)
-        sliced = df[df["sampled_at"] < bucket_end]
-        assert len(sliced) == 1
-        assert sliced.iloc[0]["sampled_at"].time() == time(10, 29)
+            def _step(self, data_slice, timestamp):
+                self.calls.append((timestamp, data_slice["prices"].copy()))
+
+        strategy = Capture()
+        engine = BacktestEngine(strategy, date(2026, 1, 15), date(2026, 1, 16), bar_size="5min")
+        df = pd.DataFrame({"sampled_at": [_ts(9, 34), _ts(9, 35), _ts(9, 36)], "value": [1, 2, 3]})
+        if indexed:
+            df = df.set_index("sampled_at")
+        engine._run_intraday_buckets(date(2026, 1, 15), {"prices": df}, logging.getLogger(__name__))
+        timestamp, observed = strategy.calls[0]
+        assert timestamp == _ts(9, 35)
+        assert observed["value"].tolist() == [1, 2]
+        assert strategy.portfolio.equity_history[0][0] == timestamp
+        assert strategy.calls[1][1]["value"].tolist() == [1, 2, 3]
+
+    def test_untimestamped_data_is_rejected(self):
+        from backtest.engine import BacktestEngine
+        with pytest.raises(ValueError, match="point-in-time"):
+            BacktestEngine._as_of(pd.DataFrame({"value": [1]}), _ts(9, 35), "prices")
