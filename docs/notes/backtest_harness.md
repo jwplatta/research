@@ -36,16 +36,20 @@ can leave an earlier dataset open. Day and bucket skips are logged at DEBUG.
 
 ## Timing and lookahead
 
-Supported bar sizes are `1min`, `5min`, `30min`, and `1d`. Times are
-America/New_York. Intraday buckets span 09:30 to 16:00; each step is labeled
-with the bucket **end** and receives cumulative rows with `sampled_at` or a
+Supported bar sizes are `1min`, `5min`, `30min`, and `1d`. The engine's
+`timezone` argument defaults to `America/Chicago` and accepts an
+IANA timezone such as `America/New_York` or `UTC`. Strategy steps, price and
+settlement providers, and equity snapshots receive timestamps in that timezone.
+The underlying US regular session remains 09:30-16:00 New York time (08:30-15:00
+Central), regardless of the selected display timezone. Intraday steps are labeled
+with the bucket **end** and receive cumulative rows with `sampled_at` or a
 timezone-aware index at or before that time. The first 5-minute step is at
-09:35. Frames without a recognized timestamp form are rejected.
+08:35 Central (09:35 Eastern). Frames without a recognized timestamp form are rejected.
 Empty bucket slices are skipped. Dataset timestamps and the availability of
 completed candle bars need to be checked independently.
 
-Daily mode passes observations up to 16:00 at 16:00. Sessions are
-fixed to 16:00; the engine does not model holidays or early closes itself.
+Daily mode passes observations through the US session close. The engine does
+not model holidays or early closes itself.
 
 ## Portfolio accounting and position IDs
 

@@ -12,7 +12,8 @@ from backtest.portfolio import Portfolio
 from backtest.result import BacktestResult
 from backtest.strategy import Strategy
 
-TZ = ZoneInfo("America/New_York")
+MARKET_TZ = ZoneInfo("America/New_York")
+DEFAULT_TIMEZONE = "America/Chicago"
 
 _BAR_SIZES = {
     "1min": timedelta(minutes=1),
@@ -47,6 +48,8 @@ class BacktestEngine:
         out_dir: Directory where charts, CSVs, and the log file are saved.
         bar_size: Time bucket granularity -- ``'1min'``, ``'5min'``, ``'30min'``,
             or ``'1d'`` for one step per day.
+        timezone: IANA timezone for strategy and provider timestamps. The US
+            regular trading session remains 09:30-16:00 New York time.
 
     Raises:
         ValueError: If ``bar_size`` is not a supported value.
@@ -61,6 +64,7 @@ class BacktestEngine:
         bar_size: str = "1d",
         price_provider=None,
         settlement_provider=None,
+        timezone: str = DEFAULT_TIMEZONE,
     ) -> None:
         if bar_size not in _BAR_SIZES:
             raise ValueError(
@@ -71,6 +75,7 @@ class BacktestEngine:
         self.end_date = end_date
         self.out_dir = Path(out_dir)
         self.bar_size = bar_size
+        self.timezone = ZoneInfo(timezone)
         self.settlement_provider = settlement_provider
 
         strategy.portfolio = Portfolio(strategy.start_portfolio_amt)
@@ -116,8 +121,8 @@ class BacktestEngine:
                 if self.bar_size == "1d":
                     day_end = datetime(
                         trade_date.year, trade_date.month, trade_date.day,
-                        _RTH_END.hour, _RTH_END.minute, tzinfo=TZ
-                    )
+                        _RTH_END.hour, _RTH_END.minute, tzinfo=MARKET_TZ
+                    ).astimezone(self.timezone)
                     filtered = {name: self._as_of(df, day_end, name)
                                 for name, df in day_slice.items()}
                     if all(not df.empty for df in filtered.values()):
@@ -179,11 +184,11 @@ class BacktestEngine:
 
         rth_start = datetime(
             trade_date.year, trade_date.month, trade_date.day,
-            _RTH_START.hour, _RTH_START.minute, tzinfo=TZ
+            _RTH_START.hour, _RTH_START.minute, tzinfo=MARKET_TZ
         )
         rth_end = datetime(
             trade_date.year, trade_date.month, trade_date.day,
-            _RTH_END.hour, _RTH_END.minute, tzinfo=TZ
+            _RTH_END.hour, _RTH_END.minute, tzinfo=MARKET_TZ
         )
 
         bucket_start = rth_start
@@ -208,6 +213,6 @@ class BacktestEngine:
                 bucket_start = bucket_end
                 continue
 
-            self._step(bucket_slice, bucket_end)
+            self._step(bucket_slice, bucket_end.astimezone(self.timezone))
 
             bucket_start = bucket_end

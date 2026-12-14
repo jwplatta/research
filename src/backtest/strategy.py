@@ -58,6 +58,6 @@ class Strategy(ABC):
             data_slice: Dict mapping each dataset name to a DataFrame
                 containing rows timestamped at or before the step time.
                 All DataFrames are sorted ascending by their timestamp column.
-            timestamp: End of the current time bucket (America/New_York).
+            timestamp: End of the current time bucket in the engine's timezone.
         """
         ...

@@ -44,6 +44,16 @@ def test_no_settlement_before_close():
     assert len(p.open_positions) == 1
 
 
+def test_central_timestamp_settles_at_same_market_close():
+    inst = contract(100, "CALL")
+    p = Portfolio()
+    p.open_position([Leg(inst, 1)], {inst: 1}, 0, 100, OPEN)
+    central = ZoneInfo("America/Chicago")
+    settle_expired_options(p, {}, CLOSE.astimezone(central), lambda *_: 110)
+    assert not p.open_positions
+    assert p.trade_history[0]["closed_at"].hour == 15
+
+
 def test_missing_price_is_atomic_across_positions():
     first = contract(100, "CALL")
     second = contract(110, "PUT")

@@ -228,6 +228,36 @@ class TestBacktestEngineValidation:
 # ---------------------------------------------------------------------------
 
 class TestPointInTimeSlicing:
+    @pytest.mark.parametrize("timezone, expected_hour", [
+        ("America/Chicago", 8), ("America/New_York", 9), ("UTC", 14),
+    ])
+    def test_session_timestamps_use_configured_timezone(self, timezone, expected_hour):
+        import logging
+        from backtest.engine import BacktestEngine
+
+        class Capture(Strategy):
+            def __init__(self):
+                super().__init__()
+                self.calls = []
+
+            def _step(self, data_slice, timestamp):
+                self.calls.append(timestamp)
+
+        strategy = Capture()
+        engine = BacktestEngine(strategy, date(2026, 1, 15), date(2026, 1, 16),
+                                bar_size="5min", timezone=timezone)
+        df = pd.DataFrame({"sampled_at": [_ts(9, 35)], "value": [1]})
+        engine._run_intraday_buckets(date(2026, 1, 15), {"prices": df}, logging.getLogger(__name__))
+        assert strategy.calls[0].tzinfo.key == timezone
+        assert strategy.calls[0].hour == expected_hour
+        assert strategy.calls[0].minute == 35
+        assert strategy.calls[-1] == _ts(16)
+
+    def test_default_timezone_is_central(self):
+        from backtest.engine import BacktestEngine
+        engine = BacktestEngine(_NullStrategy(), date(2026, 1, 15), date(2026, 1, 16))
+        assert engine.timezone.key == "America/Chicago"
+
     @pytest.mark.parametrize("indexed", [False, True])
     def test_step_at_bucket_end_includes_boundary_and_excludes_future(self, indexed):
         import logging
