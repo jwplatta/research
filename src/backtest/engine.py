@@ -6,12 +6,14 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from backtest.expiration import settle_expired_options
 from backtest.logger import configure as configure_logger
 from backtest.portfolio import Portfolio
 from backtest.result import BacktestResult
 from backtest.strategy import Strategy
 
-TZ = ZoneInfo("America/New_York")
+MARKET_TZ = ZoneInfo("America/New_York")
+DEFAULT_TIMEZONE = "America/Chicago"
 
 _BAR_SIZES = {
     "1min": timedelta(minutes=1),
@@ -32,8 +34,9 @@ class BacktestEngine:
     - If any dataset returns None, skips the day.
     - If ``bar_size != '1d'``, splits RTH into fixed-width time buckets and
       calls ``strategy.step()`` once per bucket, passing only data with
-      ``sampled_at < bucket_end`` (no lookahead).
-    - If ``bar_size == '1d'``, calls ``strategy.step()`` once with the full day's data.
+      timestamps at or before the bucket end, which is the step timestamp.
+    - If ``bar_size == '1d'``, calls ``strategy.step()`` at 16:00 with data
+      available at or before that time.
 
     At the end of the run, calls ``BacktestResult.build()`` to write outputs.
 
@@ -45,6 +48,8 @@ class BacktestEngine:
         out_dir: Directory where charts, CSVs, and the log file are saved.
         bar_size: Time bucket granularity -- ``'1min'``, ``'5min'``, ``'30min'``,
             or ``'1d'`` for one step per day.
+        timezone: IANA timezone for strategy and provider timestamps. The US
+            regular trading session remains 09:30-16:00 New York time.
 
     Raises:
         ValueError: If ``bar_size`` is not a supported value.
@@ -57,6 +62,9 @@ class BacktestEngine:
         end_date: date,
         out_dir: str | Path = "./out/backtests",
         bar_size: str = "1d",
+        price_provider=None,
+        settlement_provider=None,
+        timezone: str = DEFAULT_TIMEZONE,
     ) -> None:
         if bar_size not in _BAR_SIZES:
             raise ValueError(
@@ -67,8 +75,11 @@ class BacktestEngine:
         self.end_date = end_date
         self.out_dir = Path(out_dir)
         self.bar_size = bar_size
+        self.timezone = ZoneInfo(timezone)
+        self.settlement_provider = settlement_provider
 
         strategy.portfolio = Portfolio(strategy.start_portfolio_amt)
+        strategy.price_provider = price_provider
 
     def run(self) -> None:
         """Execute the backtest."""
@@ -108,11 +119,14 @@ class BacktestEngine:
                     continue
 
                 if self.bar_size == "1d":
-                    day_start = datetime(
+                    day_end = datetime(
                         trade_date.year, trade_date.month, trade_date.day,
-                        _RTH_START.hour, _RTH_START.minute, tzinfo=TZ
-                    )
-                    self.strategy.step(day_slice, timestamp=day_start)
+                        _RTH_END.hour, _RTH_END.minute, tzinfo=MARKET_TZ
+                    ).astimezone(self.timezone)
+                    filtered = {name: self._as_of(df, day_end, name)
+                                for name, df in day_slice.items()}
+                    if all(not df.empty for df in filtered.values()):
+                        self._step(filtered, day_end)
                 else:
                     self._run_intraday_buckets(trade_date, day_slice, log)
         finally:
@@ -122,7 +136,17 @@ class BacktestEngine:
                 except Exception as exc:
                     log.warning("Error closing dataset '%s': %s", name, exc)
 
+        unsettled = [p.id for p in self.strategy.portfolio.open_positions
+                     if any(leg.instrument.kind == "option" and
+                            leg.instrument.expiration < self.end_date for leg in p.legs)]
+        if unsettled:
+            raise RuntimeError(f"Expired positions were not settled: {unsettled}")
         BacktestResult(self.strategy, run_dir, log).build()
+
+    def _step(self, data_slice: dict[str, pd.DataFrame], timestamp: datetime) -> None:
+        settle_expired_options(self.strategy.portfolio, data_slice, timestamp,
+                               self.settlement_provider)
+        self.strategy.step(data_slice, timestamp)
 
     def _build_trading_days(self) -> list[date]:
         """Build a sorted list of calendar days in [start_date, end_date)."""
@@ -133,6 +157,17 @@ class BacktestEngine:
             d += timedelta(days=1)
         return days
 
+    @staticmethod
+    def _as_of(df: pd.DataFrame, timestamp: datetime, name: str) -> pd.DataFrame:
+        if "sampled_at" in df.columns:
+            return df[df["sampled_at"] <= timestamp]
+        if isinstance(df.index, pd.DatetimeIndex) and df.index.tz is not None:
+            return df[df.index <= timestamp]
+        raise ValueError(
+            f"Dataset '{name}' needs a sampled_at column or timezone-aware "
+            "datetime index for point-in-time filtering"
+        )
+
     def _run_intraday_buckets(
         self,
         trade_date: date,
@@ -142,19 +177,18 @@ class BacktestEngine:
         """Split RTH into fixed buckets and call strategy.step() for each.
 
         ``full_day_slice`` contains the full day's data for each dataset.
-        Each bucket receives a slice filtered to ``sampled_at < bucket_end``
-        (no lookahead).
+        Each bucket receives rows timestamped at or before the bucket end.
         """
         delta = _BAR_SIZES[self.bar_size]
         assert delta is not None
 
         rth_start = datetime(
             trade_date.year, trade_date.month, trade_date.day,
-            _RTH_START.hour, _RTH_START.minute, tzinfo=TZ
+            _RTH_START.hour, _RTH_START.minute, tzinfo=MARKET_TZ
         )
         rth_end = datetime(
             trade_date.year, trade_date.month, trade_date.day,
-            _RTH_END.hour, _RTH_END.minute, tzinfo=TZ
+            _RTH_END.hour, _RTH_END.minute, tzinfo=MARKET_TZ
         )
 
         bucket_start = rth_start
@@ -164,12 +198,7 @@ class BacktestEngine:
             bucket_slice: dict[str, pd.DataFrame] = {}
             missing = []
             for name, df in full_day_slice.items():
-                if "sampled_at" in df.columns:
-                    sliced = df[df["sampled_at"] < bucket_end]
-                elif hasattr(df.index, "tzinfo") and df.index.tzinfo is not None:
-                    sliced = df[df.index < bucket_end]
-                else:
-                    sliced = df
+                sliced = self._as_of(df, bucket_end, name)
 
                 if sliced.empty:
                     missing.append(name)
@@ -179,11 +208,11 @@ class BacktestEngine:
             if missing:
                 log.debug(
                     "%s %s SKIP: no data for %s",
-                    trade_date, bucket_start.strftime("%H:%M"), missing,
+                    trade_date, bucket_end.strftime("%H:%M"), missing,
                 )
                 bucket_start = bucket_end
                 continue
 
-            self.strategy.step(bucket_slice, timestamp=bucket_start)
+            self._step(bucket_slice, bucket_end.astimezone(self.timezone))
 
             bucket_start = bucket_end

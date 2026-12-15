@@ -1,4 +1,4 @@
-"""BacktestResult — generates charts and summary CSVs from a completed strategy run."""
+"""BacktestResult -- generates charts and summary CSVs from a completed strategy run."""
 
 import logging
 import math
@@ -16,10 +16,10 @@ class BacktestResult:
     """Writes all outputs for a completed backtest run.
 
     Outputs saved to ``out_dir``:
-    - ``{name}_equity.png``       — equity curve chart
-    - ``{name}_drawdown.png``     — drawdown chart
-    - ``{name}_trades.csv``       — one row per trade
-    - ``{name}_summary.csv``      — aggregate metrics
+    - ``{name}_equity.png``       -- equity curve chart
+    - ``{name}_drawdown.png``     -- drawdown chart
+    - ``{name}_trades.csv``       -- one row per trade
+    - ``{name}_summary.csv``      -- aggregate metrics
     """
 
     def __init__(self, strategy, out_dir: str | Path, log: logging.Logger) -> None:
@@ -33,12 +33,24 @@ class BacktestResult:
         name = self.strategy.name
 
         if not portfolio.equity_history:
-            self.log.warning("equity_history is empty for '%s' — skipping outputs", name)
+            self.log.warning("equity_history is empty for '%s' -- skipping outputs", name)
             return
 
         self.out_dir.mkdir(parents=True, exist_ok=True)
 
-        # equity_history stores (datetime, equity) per bar — aggregate to daily close
+        equity_path = self.out_dir / f"{name}_equity.csv"
+        pd.DataFrame(portfolio.equity_history, columns=["timestamp", "equity"]).to_csv(
+            equity_path, index=False
+        )
+        self.log.info("Equity history saved to %s", equity_path)
+        trades_path = self.out_dir / f"{name}_trades.csv"
+        pd.DataFrame(portfolio.trade_history).to_csv(trades_path, index=False)
+        self.log.info("Trades saved to %s", trades_path)
+        if any(not math.isfinite(value) for _, value in portfolio.equity_history):
+            self.log.warning("Missing position marks: equity charts and summary unavailable")
+            return
+
+        # equity_history stores (datetime, equity) per bar -- aggregate to daily close
         eh = pd.DataFrame(portfolio.equity_history, columns=["ts", "equity"])
         eh["date"] = pd.to_datetime(eh["ts"]).dt.date
         daily = eh.groupby("date")["equity"].last().reset_index()
@@ -54,13 +66,9 @@ class BacktestResult:
         unclosed = [t for t in portfolio.trade_history if t["closed_at"] is None]
         if unclosed:
             self.log.warning(
-                "%d position(s) still open at end of backtest — exit_pnl not finalized",
+                "%d position(s) still open at end of backtest -- exit_pnl not finalized",
                 len(unclosed),
             )
-
-        trades_path = self.out_dir / f"{name}_trades.csv"
-        pd.DataFrame(portfolio.trade_history).to_csv(trades_path, index=False)
-        self.log.info("Trades saved to %s", trades_path)
 
         self._build_summary_csv(dates, equities)
 
@@ -70,6 +78,8 @@ class BacktestResult:
         If *dates*/*equities* are not provided, they are rebuilt from equity_history.
         """
         portfolio = self.strategy.portfolio
+        if any(not math.isfinite(value) for _, value in portfolio.equity_history):
+            return {}
 
         if dates is None or equities is None:
             if not portfolio.equity_history:

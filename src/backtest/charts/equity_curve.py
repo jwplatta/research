@@ -1,4 +1,4 @@
-"""Backtest equity curve chart — saves to a caller-specified output directory."""
+"""Backtest equity curve chart -- saves to a caller-specified output directory."""
 
 from datetime import date, datetime
 from pathlib import Path
@@ -20,7 +20,7 @@ def plot_equity_curve(
         dates: Ordered list of trade dates.
         equity: Portfolio value at each date (same length as ``dates``).
         out_dir: Directory to save the PNG (created if it does not exist).
-        baseline: Starting capital — plotted as a dashed reference line.
+        baseline: Starting capital -- plotted as a dashed reference line.
         title: Chart title and filename slug.
 
     Raises:

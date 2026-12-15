@@ -68,7 +68,7 @@ def plot_drawdown(
     ax.xaxis.set_major_locator(mdates.MonthLocator())
     fig.autofmt_xdate()
 
-    ax.set_title(f"{title} — Drawdown")
+    ax.set_title(f"{title} -- Drawdown")
     ax.set_ylabel("Drawdown (%)")
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:.1f}%"))
     ax.grid(axis="y", alpha=0.3)

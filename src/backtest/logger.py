@@ -17,7 +17,7 @@ def configure(out_dir: Path, strategy_name: str) -> logging.Logger:
     """Attach a file handler and a stderr handler to the backtest logger.
 
     Creates ``out_dir/{strategy_name}_{timestamp}.log``.
-    Safe to call multiple times — clears existing handlers first.
+    Safe to call multiple times -- clears existing handlers first.
     """
     log = logging.getLogger(LOGGER_NAME)
     log.setLevel(logging.DEBUG)

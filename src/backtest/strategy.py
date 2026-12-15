@@ -37,6 +37,7 @@ class Strategy(ABC):
         self.portfolio: Portfolio | None = None  # injected by BacktestEngine
         self.log: logging.Logger = logging.getLogger("backtest")  # injected by BacktestEngine
         self.datasets: dict[str, Dataset] = {}
+        self.price_provider = None  # injected by BacktestEngine
 
     def step(self, data_slice: dict[str, pd.DataFrame], timestamp: datetime) -> None:
         """Called by the engine on every bar. Calls ``_step()`` then ``portfolio.record_equity()``.
@@ -44,7 +45,9 @@ class Strategy(ABC):
         Do not override this method. Implement ``_step()`` instead.
         """
         assert self.portfolio is not None, "portfolio not injected -- engine did not call run()"
+        self.portfolio.mark_positions(self.price_provider, data_slice, timestamp)
         self._step(data_slice, timestamp)
+        self.portfolio.mark_positions(self.price_provider, data_slice, timestamp)
         self.portfolio.record_equity(timestamp)
 
     @abstractmethod
@@ -53,8 +56,8 @@ class Strategy(ABC):
 
         Args:
             data_slice: Dict mapping each dataset name to a DataFrame
-                containing rows with ``sampled_at < bucket_end`` (no lookahead).
+                containing rows timestamped at or before the step time.
                 All DataFrames are sorted ascending by their timestamp column.
-            timestamp: Start of the current time bucket (America/New_York).
+            timestamp: End of the current time bucket in the engine's timezone.
         """
         ...
