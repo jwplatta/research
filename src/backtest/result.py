@@ -120,7 +120,8 @@ class BacktestResult:
         avg_winning_trade = float(np.mean(winners)) if winners else 0.0
         avg_losing_trade = float(np.mean(losers)) if losers else 0.0
 
-        daily_returns = np.diff(equity_arr)
+        equity_with_start = np.insert(equity_arr, 0, self.strategy.start_portfolio_amt)
+        daily_returns = np.diff(equity_with_start) / equity_with_start[:-1]
         if len(daily_returns) > 1 and np.std(daily_returns) > 0:
             sharpe = float(np.mean(daily_returns) / np.std(daily_returns) * math.sqrt(252))
         else:

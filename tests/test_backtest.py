@@ -287,3 +287,21 @@ class TestPointInTimeSlicing:
         from backtest.engine import BacktestEngine
         with pytest.raises(ValueError, match="point-in-time"):
             BacktestEngine._as_of(pd.DataFrame({"value": [1]}), _ts(9, 35), "prices")
+
+
+def test_sharpe_uses_percentage_returns_including_first_day(tmp_path):
+    import logging
+
+    from backtest.result import BacktestResult
+
+    strategy = _NullStrategy()
+    strategy.start_portfolio_amt = 10_000.0
+    strategy.portfolio = Portfolio(10_000.0)
+
+    result = BacktestResult(strategy, tmp_path, logging.getLogger(__name__))
+    summary = result.summary_as_dict(
+        dates=[date(2026, 1, 15), date(2026, 1, 16)],
+        equities=[11_000.0, 9_900.0],
+    )
+
+    assert summary["sharpe_ratio"] == pytest.approx(0.0)
