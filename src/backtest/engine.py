@@ -3,6 +3,7 @@
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from tqdm.auto import tqdm
 
 import pandas as pd
 
@@ -14,6 +15,7 @@ from backtest.result import BacktestResult
 from backtest.strategy import Strategy
 from backtest.option_chain.generator import NoOptionBarsError
 from backtest.execution import ExecutionSimulator
+from backtest.market_calendar import session_close
 
 MARKET_TZ = ZoneInfo("America/New_York")
 DEFAULT_TIMEZONE = "America/Chicago"
@@ -220,13 +222,17 @@ class BacktestEngine:
             trade_date.year, trade_date.month, trade_date.day,
             _RTH_START.hour, _RTH_START.minute, tzinfo=MARKET_TZ
         )
-        rth_end = datetime(
-            trade_date.year, trade_date.month, trade_date.day,
-            _RTH_END.hour, _RTH_END.minute, tzinfo=MARKET_TZ
-        )
+        rth_end = session_close(trade_date).to_pydatetime()
 
         bucket_start = rth_start
+        progress = tqdm(
+            total=int((rth_end - rth_start) / delta),
+            desc=f"{trade_date} intraday",
+            unit="step",
+            leave=False,
+        )
         while bucket_start < rth_end:
+            progress.update(1)
             bucket_end = bucket_start + delta
 
             bucket_slice: dict[str, pd.DataFrame] = {}
@@ -249,4 +255,14 @@ class BacktestEngine:
 
             self._step(bucket_slice, bucket_end.astimezone(self.timezone))
 
-            bucket_start = bucket_end
+            if (not self.strategy.portfolio.open_positions and self.strategy.is_done_for_day(bucket_end.astimezone(self.timezone))):
+                if bucket_end < rth_end:
+                    self.strategy.portfolio.record_equity(rth_end.astimezone(self.timezone))
+                break
+
+            if bucket_end < rth_end and self.strategy.hold_until_close(bucket_end.astimezone(self.timezone)):
+                bucket_start = rth_end - delta
+            else:
+                bucket_start = bucket_end
+
+        progress.close()

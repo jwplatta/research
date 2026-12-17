@@ -3,9 +3,9 @@
 import math
 from datetime import time
 from zoneinfo import ZoneInfo
+from backtest.market_calendar import session_close
 
 ET = ZoneInfo("America/New_York")
-EXPIRATION_TIME = time(16, 0)
 
 
 def settle_expired_options(portfolio, data_slice, timestamp, settlement_provider):
@@ -26,7 +26,7 @@ def settle_expired_options(portfolio, data_slice, timestamp, settlement_provider
         expiration = options[0].instrument.expiration
         if expiration > local_time.date():
             continue
-        if expiration == local_time.date() and local_time.time() < EXPIRATION_TIME:
+        if expiration == local_time.date() and timestamp < session_close(expiration):
             continue
         if expiration < local_time.date():
             raise RuntimeError(f"Missed expiration settlement for position {position.id}")

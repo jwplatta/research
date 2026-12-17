@@ -289,6 +289,41 @@ class TestPointInTimeSlicing:
             BacktestEngine._as_of(pd.DataFrame({"value": [1]}), _ts(9, 35), "prices")
 
 
+def test_engine_skips_remaining_steps_when_strategy_is_done():
+    import logging
+
+    from backtest.engine import BacktestEngine
+
+    class DoneAfterFirstStep(Strategy):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def _step(self, data_slice, timestamp):
+            self.calls.append(timestamp)
+
+        def is_done_for_day(self, timestamp):
+            return True
+
+    strategy = DoneAfterFirstStep()
+    engine = BacktestEngine(
+        strategy,
+        date(2026, 1, 15),
+        date(2026, 1, 16),
+        bar_size="5min",
+    )
+    data = pd.DataFrame({"sampled_at": [_ts(9, 35)], "value": [1]})
+
+    engine._run_intraday_buckets(
+        date(2026, 1, 15),
+        {"prices": data},
+        logging.getLogger(__name__),
+    )
+
+    assert len(strategy.calls) == 1
+    assert strategy.portfolio.equity_history[-1][0] == _ts(16)
+
+
 def test_sharpe_uses_percentage_returns_including_first_day(tmp_path):
     import logging
 

@@ -52,6 +52,13 @@ class Strategy(ABC):
         self.portfolio.mark_positions(self.price_provider, data_slice, timestamp)
         self.portfolio.record_equity(timestamp)
 
+
+    def is_done_for_day(self, timestamp: datetime) -> bool:
+        return False
+
+    def hold_until_close(self, timestamp: datetime) -> bool:
+        return False
+
     @abstractmethod
     def _step(self, data_slice: dict[str, pd.DataFrame], timestamp: datetime) -> None:
         """Implement your strategy logic here.
