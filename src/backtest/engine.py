@@ -8,6 +8,7 @@ import pandas as pd
 
 from backtest.expiration import settle_expired_options
 from backtest.logger import configure as configure_logger
+from backtest.option_chain import ChainConfig, OptionChainGenerator
 from backtest.portfolio import Portfolio
 from backtest.result import BacktestResult
 from backtest.strategy import Strategy
@@ -65,6 +66,8 @@ class BacktestEngine:
         price_provider=None,
         settlement_provider=None,
         timezone: str = DEFAULT_TIMEZONE,
+        option_chain: ChainConfig | None = None,
+        chain_generator=None,
     ) -> None:
         if bar_size not in _BAR_SIZES:
             raise ValueError(
@@ -77,6 +80,22 @@ class BacktestEngine:
         self.bar_size = bar_size
         self.timezone = ZoneInfo(timezone)
         self.settlement_provider = settlement_provider
+        if option_chain is not None and chain_generator is not None:
+            raise ValueError("Specify option_chain or chain_generator, not both")
+        self.chain_generator = chain_generator or (
+            OptionChainGenerator(option_chain) if option_chain else None
+        )
+        if option_chain is not None:
+            for name in (option_chain.option_dataset, option_chain.underlying_dataset):
+                if name not in strategy.datasets:
+                    raise ValueError(f"Option chain requires dataset {name!r}")
+            dataset = strategy.datasets[option_chain.option_dataset]
+            provider = getattr(dataset, "provider", option_chain.provider)
+            if provider != option_chain.provider:
+                raise ValueError(
+                    f"Option dataset provider {provider!r} does not match "
+                    f"configured provider {option_chain.provider!r}"
+                )
 
         strategy.portfolio = Portfolio(strategy.start_portfolio_amt)
         strategy.price_provider = price_provider
@@ -146,6 +165,10 @@ class BacktestEngine:
     def _step(self, data_slice: dict[str, pd.DataFrame], timestamp: datetime) -> None:
         settle_expired_options(self.strategy.portfolio, data_slice, timestamp,
                                self.settlement_provider)
+        if self.chain_generator is not None:
+            data_slice = self.chain_generator.transform(
+                data_slice, timestamp, self.strategy.portfolio
+            )
         self.strategy.step(data_slice, timestamp)
 
     def _build_trading_days(self) -> list[date]:
