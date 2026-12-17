@@ -12,6 +12,7 @@ from backtest.option_chain import ChainConfig, OptionChainGenerator
 from backtest.portfolio import Portfolio
 from backtest.result import BacktestResult
 from backtest.strategy import Strategy
+from backtest.option_chain.generator import NoOptionBarsError
 from backtest.execution import ExecutionSimulator
 
 MARKET_TZ = ZoneInfo("America/New_York")
@@ -168,9 +169,15 @@ class BacktestEngine:
         settle_expired_options(self.strategy.portfolio, data_slice, timestamp,
                                self.settlement_provider)
         if self.chain_generator is not None:
-            data_slice = self.chain_generator.transform(
-                data_slice, timestamp, self.strategy.portfolio
-            )
+            try:
+                data_slice = self.chain_generator.transform(
+                    data_slice, timestamp, self.strategy.portfolio
+                )
+            except NoOptionBarsError:
+                if self.strategy.portfolio.open_positions:
+                    raise
+                return
+
         self.strategy.step(data_slice, timestamp)
 
     def _build_trading_days(self) -> list[date]:

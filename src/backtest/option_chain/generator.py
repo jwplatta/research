@@ -82,6 +82,9 @@ def estimate_forward(frame, spot, years, rate):
     return float(forwards.median())
 
 
+class NoOptionBarsError(ValueError):
+    """No completed option bars are available for the requested window."""
+
 class OptionChainGenerator:
     """An injected, provider-specific adapter with independent persistent cache."""
 
@@ -94,6 +97,8 @@ class OptionChainGenerator:
         context = f"provider={cfg.provider} method={cfg.method} time={timestamp}"
         try:
             return self._transform(data_slice, timestamp, portfolio)
+        except NoOptionBarsError:
+            raise
         except Exception as exc:
             raise ValueError(f"Option chain generation failed ({context}): {exc}") from exc
 
@@ -174,9 +179,8 @@ class OptionChainGenerator:
                 & (options.sampled_at > end - pd.Timedelta(minutes=window))
             ].copy()
             if data.empty:
-                raise ValueError(
-                    f"No completed option bars for expiry={expiry}, window={window} minutes"
-                )
+                raise NoOptionBarsError(f"No completed option bars for expiry={expiry}, window={window} minutes")
+
             data = data.sort_values("sampled_at").drop_duplicates(
                 ["contract_type", "strike"], keep="last"
             )

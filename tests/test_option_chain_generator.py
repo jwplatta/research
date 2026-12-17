@@ -18,6 +18,7 @@ from backtest import (
 from backtest.option_chain.constraints import assert_no_arbitrage
 from backtest.option_chain.pricing import price_greeks
 from backtest.option_chain.quotes import estimate_quotes
+from backtest.option_chain.generator import NoOptionBarsError
 
 CT = ZoneInfo("America/Chicago")
 NOW = datetime(2024, 6, 3, 10, 1, tzinfo=CT)
@@ -221,3 +222,33 @@ def test_fit_methods_match_research_reference():
     for method, expected in references.items():
         fitted = fit_curve(valid, strikes, 100.0, years, 0.04, 0.015, method)
         assert fitted[np.isin(strikes, [90.0, 100.0, 110.0])] == pytest.approx(expected, abs=1e-6)
+
+
+def test_missing_current_option_bar_raises_specific_error(tmp_path):
+    sample = sample_data()
+    sample["options"]["sampled_at"] = NOW - timedelta(minutes=2)
+
+    generator = OptionChainGenerator(config(tmp_path))
+
+    with pytest.raises(NoOptionBarsError):
+        generator.transform(sample, NOW, None)
+
+
+def test_engine_skips_missing_option_bar_when_flat(tmp_path):
+    class TestStrategy(Strategy):
+        def _step(self, data_slice, timestamp):
+            pytest.fail("Strategy should not run without option bars")
+
+    strategy = TestStrategy()
+    strategy.datasets = {"options": object(), "spx": object()}
+    engine = BacktestEngine(
+        strategy,
+        start_date=NOW.date(),
+        end_date=NOW.date() + timedelta(days=1),
+        out_dir=tmp_path,
+        option_chain=config(tmp_path),
+    )
+    sample = sample_data()
+    sample["options"]["sampled_at"] = NOW - timedelta(minutes=2)
+
+    engine._step(sample, NOW)
