@@ -103,7 +103,7 @@ class BacktestEngine:
         strategy.execution = ExecutionSimulator(strategy.portfolio)
         strategy.price_provider = price_provider
 
-    def run(self) -> None:
+    def run(self) -> Path:
         """Execute the backtest."""
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         run_dir = self.out_dir / f"{self.strategy.name}_{ts}"
@@ -164,6 +164,8 @@ class BacktestEngine:
         if unsettled:
             raise RuntimeError(f"Expired positions were not settled: {unsettled}")
         BacktestResult(self.strategy, run_dir, log).build()
+
+        return run_dir
 
     def _step(self, data_slice: dict[str, pd.DataFrame], timestamp: datetime) -> None:
         settle_expired_options(self.strategy.portfolio, data_slice, timestamp,
