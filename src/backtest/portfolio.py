@@ -3,9 +3,10 @@
 from datetime import datetime
 from math import isfinite, nan
 from uuid import uuid4
-
 from backtest.positions import Instrument, Leg, Position
+from backtest.logger import get_logger
 
+log = get_logger()
 
 class Portfolio:
     """Tracks cash, open positions, trade history, and equity snapshots.
@@ -124,6 +125,16 @@ class Portfolio:
                       total_fees=position.entry_fees + fees,
                       structure_pnl=close_cash_flow, exit_pnl=net_pnl,
                       is_winner=net_pnl > 0)
+
+        log.info(
+            "Closed position %s at %s: reason=%s, net P&L=$%.2f, result=%s",
+            position_id,
+            timestamp,
+            close_reason,
+            net_pnl,
+            "win" if net_pnl > 0 else "loss" if net_pnl < 0 else "breakeven",
+        )
+
 
     def mark_positions(self, price_provider, data_slice, timestamp: datetime) -> None:
         """Replace all marks from the injected provider for this step.
