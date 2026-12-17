@@ -1,0 +1,223 @@
+"""Tests for modeled option chains, caching, quotes, and engine integration."""
+
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from backtest import (
+    BacktestEngine,
+    ChainConfig,
+    ChainMarkProvider,
+    Instrument,
+    OptionChainGenerator,
+    Strategy,
+)
+from backtest.option_chain.constraints import assert_no_arbitrage
+from backtest.option_chain.pricing import price_greeks
+from backtest.option_chain.quotes import estimate_quotes
+
+CT = ZoneInfo("America/Chicago")
+NOW = datetime(2024, 6, 3, 10, 1, tzinfo=CT)
+
+
+def sample_data(expiry=date(2024, 6, 3)):
+    years = (
+        datetime(expiry.year, expiry.month, expiry.day, 15, 0, tzinfo=CT) - NOW
+    ).total_seconds() / (365 * 86400)
+    rows = []
+    for side in ("CALL", "PUT"):
+        for strike in range(70, 131, 5):
+            price = price_greeks(100.0, strike, years, 0.04, 0.015, 0.4, side)[0]
+            if price <= 1e-8:
+                continue
+            rows.append(
+                dict(
+                    sampled_at=NOW - timedelta(minutes=1),
+                    expiration_date=expiry,
+                    contract_type=side,
+                    strike=float(strike),
+                    open=price,
+                    high=price + 0.04,
+                    low=max(0.0, price - 0.04),
+                    close=price,
+                    total_volume=10,
+                )
+            )
+    options = pd.DataFrame(rows)
+    candles = pd.DataFrame({"close": [100.0]}, index=pd.DatetimeIndex([NOW - timedelta(minutes=1)]))
+    return {"options": options, "spx": candles}
+
+
+def config(tmp_path, **kwargs):
+    return ChainConfig(
+        "options", "spx", "source", width=30, step=5, cache_path=tmp_path / "cache.sqlite", **kwargs
+    )
+
+
+@pytest.mark.parametrize("method", ["iv_curve", "direct_price"])
+def test_generator_prices_quotes_constraints_and_cache(tmp_path, monkeypatch, method):
+    cfg = config(tmp_path, method=method)
+    gen = OptionChainGenerator(cfg)
+    sample = sample_data()
+    result = gen.transform(sample, NOW, None)["options"]
+    assert {"iv", "delta", "gamma", "vega", "theta", "rho", "bid", "mark", "ask"}.issubset(
+        result.columns
+    )
+    assert np.all(result.bid >= 0)
+    assert np.all(result.bid <= result["mark"]) and np.all(result["mark"] <= result.ask)
+    assert result.observation_status.eq("absent").any()
+    calls = result[result.contract_type == "CALL"].sort_values("strike")
+    puts = result[result.contract_type == "PUT"].sort_values("strike")
+    years = (datetime(2024, 6, 3, 15, 0, tzinfo=CT) - NOW).total_seconds() / (365 * 86400)
+    q = 0.04 - np.log(result.implied_forward.iloc[0] / 100.0) / years
+    assert all(
+        assert_no_arbitrage(
+            calls.strike, calls["mark"], puts["mark"], 100.0, years, 0.04, q
+        ).values()
+    )
+    import backtest.option_chain.generator as module
+
+    def should_not_fit(*args, **kwargs):
+        raise AssertionError("cache miss")
+
+    monkeypatch.setattr(module, "fit_curve", should_not_fit)
+    cached = OptionChainGenerator(cfg).transform(sample, NOW, None)["options"]
+    pd.testing.assert_frame_equal(result, cached)
+    sample["spx"].iloc[0, 0] = 100.1
+    with pytest.raises(ValueError, match="cache miss"):
+        gen.transform(sample, NOW, None)
+
+
+def test_quote_uses_nearest_same_side_median_and_floor():
+    data = pd.DataFrame(
+        {
+            "contract_type": ["PUT"] * 5 + ["CALL"],
+            "strike": [90, 95, 100, 105, 110, 100],
+            "high": [3, 3.1, 3.2, 3.3, 3.4, 10],
+            "low": [3, 3, 3, 3, 3, 0],
+        }
+    )
+    bid, ask = estimate_quotes(100, "PUT", 1.0, data, neighbors=3, minimum_spread=0.05)
+    assert bid == pytest.approx(0.9) and ask == pytest.approx(1.1)
+    assert estimate_quotes(90, "PUT", 0.01, data, neighbors=1, minimum_spread=0.05) == (0.0, 0.02)
+    with pytest.raises(ValueError, match="OHLC"):
+        estimate_quotes(100, "OTHER", 1, data)
+
+
+def test_config_errors_and_completed_bar_boundary(tmp_path):
+    with pytest.raises(ValueError, match="European"):
+        config(tmp_path, exercise="american")
+    with pytest.raises(ValueError, match="method"):
+        config(tmp_path, method="unknown")
+    sample = sample_data()
+    changed = sample["options"].copy()
+    changed["sampled_at"] = NOW
+    changed["close"] = 9999.0
+    sample["options"] = pd.concat([sample["options"], changed])
+    future_spot = pd.DataFrame({"close": [9999.0]}, index=pd.DatetimeIndex([NOW]))
+    sample["spx"] = pd.concat([sample["spx"], future_spot])
+    result = OptionChainGenerator(config(tmp_path)).transform(sample, NOW, None)["options"]
+    assert result.underlying_price.eq(100.0).all()
+    assert result.observed_close.dropna().max() < 9999.0
+
+
+def test_engine_injects_generated_chain_and_leaves_unconfigured_unchanged(tmp_path):
+    class Capture(Strategy):
+        def __init__(self):
+            super().__init__()
+            self.datasets = {"options": object(), "spx": object()}
+            self.seen = None
+
+        def _step(self, data_slice, timestamp):
+            self.seen = data_slice["options"]
+
+    strategy = Capture()
+    engine = BacktestEngine(
+        strategy, date(2024, 6, 3), date(2024, 6, 4), option_chain=config(tmp_path)
+    )
+    engine._step(sample_data(), NOW)
+    assert "iv" in strategy.seen and "mark" in strategy.seen
+    other = Capture()
+    plain = BacktestEngine(other, date(2024, 6, 3), date(2024, 6, 4))
+    plain._step(sample_data(), NOW)
+    assert "iv" not in other.seen
+
+
+def test_held_strike_outside_grid_and_mark_provider(tmp_path):
+    from types import SimpleNamespace
+
+    expiry = date(2024, 6, 10)
+    inst = Instrument("SPXW", "option", expiry, 115.0, "CALL", 100, "cash")
+    portfolio = SimpleNamespace(
+        open_positions=[SimpleNamespace(legs=[SimpleNamespace(instrument=inst)])]
+    )
+    cfg = ChainConfig(
+        "options",
+        "spx",
+        "source",
+        dtes=(7,),
+        width=10,
+        step=5,
+        cache_path=tmp_path / "curve.sqlite",
+    )
+    output = OptionChainGenerator(cfg).transform(sample_data(expiry), NOW, portfolio)
+    chain = output["options"]
+    selected = chain[(chain.strike == 115.0) & (chain.contract_type == "CALL")]
+    assert len(selected) == 1 and np.isfinite(selected.iv.iloc[0])
+    provider = ChainMarkProvider("options", fallback=lambda *_: 123.0)
+    assert provider(inst, output, NOW) == pytest.approx(selected["mark"].iloc[0])
+    assert provider(Instrument("SPY"), output, NOW) == 123.0
+
+
+def test_invalid_observations_are_reported_and_unsupported_settlement_errors(tmp_path):
+    from types import SimpleNamespace
+
+    sample = sample_data()
+    sample["options"].loc[sample["options"].index[0], "close"] = 0.0
+    chain = OptionChainGenerator(config(tmp_path)).transform(sample, NOW, None)["options"]
+    assert "rejected" in set(chain.observation_status)
+    inst = Instrument("SPXW", "option", date(2024, 6, 3), 100.0, "CALL", 100, "physical")
+    portfolio = SimpleNamespace(
+        open_positions=[SimpleNamespace(legs=[SimpleNamespace(instrument=inst)])]
+    )
+    with pytest.raises(ValueError, match="provider=source.*Unsupported settlement"):
+        OptionChainGenerator(config(tmp_path)).transform(sample, NOW, portfolio)
+
+
+def test_fit_methods_match_research_reference():
+    from backtest.option_chain.fitting import fit_curve
+    from backtest.option_chain.pricing import implied_vol
+
+    years = (datetime(2024, 6, 10, 15, 0, tzinfo=CT) - NOW).total_seconds() / (365 * 86400)
+    observations = []
+    for side in ("CALL", "PUT"):
+        for strike in range(70, 131, 5):
+            vol = 0.3 + 0.002 * abs(100 - strike)
+            price = price_greeks(100, strike, years, 0.04, 0.015, vol, side)[0]
+            if price <= 1e-8:
+                continue
+            iv = implied_vol(price, 100, strike, years, 0.04, 0.015, side)
+            if not np.isfinite(iv):
+                continue
+            delta = price_greeks(100, strike, years, 0.04, 0.015, iv, side)[1]
+            observations.append(
+                dict(
+                    contract_type=side,
+                    strike=float(strike),
+                    close=price,
+                    observed_iv=iv,
+                    observed_delta=delta,
+                )
+            )
+    valid = pd.DataFrame(observations)
+    strikes = np.unique(np.r_[np.arange(70.0, 131.0, 5.0), valid.strike])
+    references = {
+        "iv_curve": [10.054753567404703, 1.705575354839297, 0.02977115353533666],
+        "direct_price": [10.054753800990694, 1.705575425745121, 0.02977112555841945],
+    }
+    for method, expected in references.items():
+        fitted = fit_curve(valid, strikes, 100.0, years, 0.04, 0.015, method)
+        assert fitted[np.isin(strikes, [90.0, 100.0, 110.0])] == pytest.approx(expected, abs=1e-6)
