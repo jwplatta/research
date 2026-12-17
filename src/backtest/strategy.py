@@ -7,7 +7,8 @@ from datetime import datetime
 import pandas as pd
 
 from backtest.portfolio import Portfolio
-from data.Dataset import Dataset
+from backtest.execution import ExecutionSimulator
+from src.data.Dataset import Dataset
 
 
 class Strategy(ABC):
@@ -34,6 +35,7 @@ class Strategy(ABC):
     def __init__(self) -> None:
         self.name: str = "unnamed_strategy"
         self.start_portfolio_amt: float = 10_000.0
+        self.execution: ExecutionSimulator | None = None # injected by BacktestEngine
         self.portfolio: Portfolio | None = None  # injected by BacktestEngine
         self.log: logging.Logger = logging.getLogger("backtest")  # injected by BacktestEngine
         self.datasets: dict[str, Dataset] = {}

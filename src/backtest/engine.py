@@ -12,6 +12,7 @@ from backtest.option_chain import ChainConfig, OptionChainGenerator
 from backtest.portfolio import Portfolio
 from backtest.result import BacktestResult
 from backtest.strategy import Strategy
+from backtest.execution import ExecutionSimulator
 
 MARKET_TZ = ZoneInfo("America/New_York")
 DEFAULT_TIMEZONE = "America/Chicago"
@@ -98,6 +99,7 @@ class BacktestEngine:
                 )
 
         strategy.portfolio = Portfolio(strategy.start_portfolio_amt)
+        strategy.execution = ExecutionSimulator(strategy.portfolio)
         strategy.price_provider = price_provider
 
     def run(self) -> None:
