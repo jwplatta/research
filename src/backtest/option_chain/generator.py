@@ -13,7 +13,7 @@ import pandas as pd
 from .cache import CurveCache
 from .constraints import CurveProjectionError, assert_no_arbitrage
 from .fitting import fit_curve
-from .pricing import implied_vol, price_greeks
+from .pricing import implied_vol, implied_vol_array, price_greeks, price_greeks_array
 from .quotes import estimate_quotes
 
 ET = ZoneInfo("America/New_York")
@@ -230,18 +230,38 @@ class OptionChainGenerator:
         forward = estimate_forward(data, spot, years, cfg.rate)
         dividend = cfg.rate - math.log(forward / spot) / years
         data = data.copy()
-        data["observed_iv"] = [
-            implied_vol(r.close, spot, r.strike, years, cfg.rate, dividend, r.contract_type)
-            for r in data.itertuples()
-        ]
-        data["observed_delta"] = [
-            price_greeks(spot, r.strike, years, cfg.rate, dividend, r.observed_iv, r.contract_type)[
-                1
-            ]
-            if math.isfinite(r.observed_iv)
-            else np.nan
-            for r in data.itertuples()
-        ]
+        observed_iv = np.full(len(data), np.nan)
+
+        for side in ("CALL", "PUT"):
+            mask = data["contract_type"].eq(side).to_numpy()
+            observed_iv[mask] = implied_vol_array(
+                data.loc[mask, "close"].to_numpy(),
+                spot,
+                data.loc[mask, "strike"].to_numpy(),
+                years,
+                cfg.rate,
+                dividend,
+                side,
+            )
+
+        data["observed_iv"] = observed_iv
+        observed_delta = np.full(len(data), np.nan)
+        for side in ("CALL", "PUT"):
+            mask = (
+                data["contract_type"].eq(side).to_numpy()
+                & np.isfinite(observed_iv)
+            )
+            observed_delta[mask] = price_greeks_array(
+                spot,
+                data.loc[mask, "strike"].to_numpy(),
+                years,
+                cfg.rate,
+                dividend,
+                observed_iv[mask],
+                side,
+            )[1]
+
+        data["observed_delta"] = observed_delta
         valid = data[np.isfinite(data.observed_iv)].copy()
         for side in ("CALL", "PUT"):
             if valid[valid.contract_type == side].empty:
@@ -286,18 +306,50 @@ class OptionChainGenerator:
         assert_no_arbitrage(strikes, calls, puts, spot, years, cfg.rate, dividend)
         rows = []
         raw = {(r.contract_type, float(r.strike)): r for r in data.itertuples()}
+
+        # NOTE: batch IV
+        modeled_iv = np.full(len(strikes), np.nan)
+        for side, mask, prices in (
+            ("PUT", strikes < spot, puts),
+            ("CALL", strikes >= spot, calls),
+        ):
+            modeled_iv[mask] = implied_vol_array(
+                prices[mask],
+                spot,
+                strikes[mask],
+                years,
+                cfg.rate,
+                dividend,
+                side,
+            )
+
+        # NOTE: batch modeled greeks
+        modeled_greeks = {}
+        for side in ("CALL", "PUT"):
+            values = np.full((len(strikes), 5), np.nan)
+            mask = np.isfinite(modeled_iv)
+
+            values[mask] = np.column_stack(
+                price_greeks_array(
+                    spot,
+                    strikes[mask],
+                    years,
+                    cfg.rate,
+                    dividend,
+                    modeled_iv[mask],
+                    side,
+                )[1:]
+            )
+            modeled_greeks[side] = values
+
         for i, strike in enumerate(strikes):
-            otm, model_price = ("PUT", puts[i]) if strike < spot else ("CALL", calls[i])
-            iv = implied_vol(model_price, spot, strike, years, cfg.rate, dividend, otm)
+            iv = modeled_iv[i]
+
             if strike in held and not math.isfinite(iv):
                 raise ValueError(f"Cannot calculate IV/Greeks for held strike {strike}")
             for side, price in (("CALL", calls[i]), ("PUT", puts[i])):
                 price = max(0.0, float(price))
-                greeks = (
-                    price_greeks(spot, strike, years, cfg.rate, dividend, iv, side)[1:]
-                    if math.isfinite(iv)
-                    else (np.nan,) * 5
-                )
+                greeks = modeled_greeks[side][i]
                 bid, ask = estimate_quotes(
                     strike, side, price, valid, cfg.neighbors, cfg.minimum_spread
                 )

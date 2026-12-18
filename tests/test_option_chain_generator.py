@@ -330,3 +330,73 @@ def test_generator_preserves_curve_projection_error(tmp_path, monkeypatch):
 
     with pytest.raises(CurveProjectionError):
         generator.transform(sample_data(), NOW, None)
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_array_pricing_matches_scalar(side):
+    from backtest.option_chain.pricing import option_price_array, price_greeks_array
+
+    strikes = np.array([90.0, 100.0, 110.0])
+    vols = np.array([0.2, 0.3, 0.4])
+    spot, years, rate, dividend = 100.0, 0.1, 0.04, 0.015
+
+    actual = price_greeks_array(
+        spot, strikes, years, rate, dividend, vols, side
+    )
+    expected = np.array([
+        price_greeks(spot, strike, years, rate, dividend, vol, side)
+        for strike, vol in zip(strikes, vols)
+    ])
+
+    np.testing.assert_allclose(np.column_stack(actual), expected, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(
+        option_price_array(spot, strikes, years, rate, dividend, vols, side),
+        expected[:, 0],
+        rtol=1e-10,
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_array_implied_vol_matches_scalar(side):
+    from backtest.option_chain.pricing import implied_vol, implied_vol_array
+
+    strikes = np.array([90.0, 100.0, 110.0, 100.0, 100.0])
+    vols = np.array([0.2, 0.3, 0.4, 0.3, 0.3])
+    spot, years, rate, dividend = 100.0, 0.1, 0.04, 0.015
+
+    prices = np.array([
+        price_greeks(spot, strike, years, rate, dividend, vol, side)[0]
+        for strike, vol in zip(strikes, vols)
+    ])
+    prices[-2:] = [0.0, np.nan]
+
+    actual = implied_vol_array(prices, spot, strikes, years, rate, dividend, side)
+    expected = np.array([
+        implied_vol(price, spot, strike, years, rate, dividend, side)
+        for price, strike in zip(prices, strikes)
+    ])
+
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-7, atol=1e-8, equal_nan=True
+    )
+
+
+def test_array_implied_vol_near_expiration():
+    from backtest.option_chain.pricing import implied_vol, implied_vol_array
+
+    spot = 5086.36
+    strikes = np.array([5360.0])
+    prices = np.array([0.047484937477258536])
+    years = 5 / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 57.51012551678307
+
+    actual = implied_vol_array(
+        prices, spot, strikes, years, rate, dividend, "CALL"
+    )
+    expected = implied_vol(
+        prices[0], spot, strikes[0], years, rate, dividend, "CALL"
+    )
+
+    np.testing.assert_allclose(actual, [expected], rtol=1e-7, atol=1e-8)

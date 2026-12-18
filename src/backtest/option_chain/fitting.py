@@ -6,7 +6,7 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 
 from .constraints import assert_no_arbitrage, project_call_curve
-from .pricing import price_greeks
+from .pricing import price_greeks, price_greeks_array
 
 
 def fit_curve(valid, strikes, spot, years, rate, dividend, method):
@@ -15,9 +15,9 @@ def fit_curve(valid, strikes, spot, years, rate, dividend, method):
         raise ValueError(f"Need at least four usable IV strikes; got {len(knots)}")
     clipped = np.clip(strikes, knots.strike.min(), knots.strike.max())
     ivs = PchipInterpolator(knots.strike, knots.observed_iv)(clipped)
-    target = np.array(
-        [price_greeks(spot, k, years, rate, dividend, iv, "CALL")[0] for k, iv in zip(strikes, ivs)]
-    )
+    target = price_greeks_array(
+        spot, strikes, years, rate, dividend, ivs, "CALL"
+    )[0]
     calls = project_call_curve(strikes, target, spot, years, rate, dividend)
     if method == "direct_price":
         index = {float(k): i for i, k in enumerate(strikes)}
