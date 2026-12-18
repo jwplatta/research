@@ -13,7 +13,7 @@ from backtest.option_chain import ChainConfig, OptionChainGenerator
 from backtest.portfolio import Portfolio
 from backtest.result import BacktestResult
 from backtest.strategy import Strategy
-from backtest.option_chain.generator import NoOptionBarsError
+from backtest.option_chain.generator import NoOptionBarsError, NoUsableForwardError
 from backtest.execution import ExecutionSimulator
 from backtest.market_calendar import session_close
 
@@ -177,7 +177,7 @@ class BacktestEngine:
                 data_slice = self.chain_generator.transform(
                     data_slice, timestamp, self.strategy.portfolio
                 )
-            except NoOptionBarsError:
+            except (NoOptionBarsError, NoUsableForwardError):
                 if self.strategy.portfolio.open_positions:
                     raise
                 return

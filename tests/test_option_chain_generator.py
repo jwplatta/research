@@ -18,7 +18,7 @@ from backtest import (
 from backtest.option_chain.constraints import assert_no_arbitrage
 from backtest.option_chain.pricing import price_greeks
 from backtest.option_chain.quotes import estimate_quotes
-from backtest.option_chain.generator import NoOptionBarsError
+from backtest.option_chain.generator import NoOptionBarsError, NoUsableForwardError
 
 CT = ZoneInfo("America/Chicago")
 NOW = datetime(2024, 6, 3, 10, 1, tzinfo=CT)
@@ -252,3 +252,68 @@ def test_engine_skips_missing_option_bar_when_flat(tmp_path):
     sample["options"]["sampled_at"] = NOW - timedelta(minutes=2)
 
     engine._step(sample, NOW)
+
+
+def test_engine_skips_unusable_forward_when_flat(tmp_path):
+    class TestStrategy(Strategy):
+        def _step(self, data_slice, timestamp):
+            pytest.fail("Strategy should not run without a usable forward")
+
+    class FailingChain:
+        def transform(self, data_slice, timestamp, portfolio):
+            raise NoUsableForwardError("No usable pairs")
+
+    strategy = TestStrategy()
+    engine = BacktestEngine(
+        strategy,
+        start_date=NOW.date(),
+        end_date=NOW.date() + timedelta(days=1),
+        out_dir=tmp_path,
+        chain_generator=FailingChain(),
+    )
+
+    engine._step({}, NOW)
+
+
+def test_engine_raises_unusable_forward_with_open_position(tmp_path):
+    from backtest import Leg
+
+    class TestStrategy(Strategy):
+        def _step(self, data_slice, timestamp):
+            pytest.fail("Strategy should not run without a usable forward")
+
+    class FailingChain:
+        def transform(self, data_slice, timestamp, portfolio):
+            raise NoUsableForwardError("No usable pairs")
+
+    strategy = TestStrategy()
+    engine = BacktestEngine(
+        strategy,
+        start_date=NOW.date(),
+        end_date=NOW.date() + timedelta(days=1),
+        out_dir=tmp_path,
+        chain_generator=FailingChain(),
+    )
+    instrument = Instrument("SPY")
+    strategy.portfolio.open_position(
+        legs=[Leg(instrument, quantity=1)],
+        prices={instrument: 100.0},
+        fees=0,
+        max_risk=100.0,
+        timestamp=NOW,
+    )
+
+    with pytest.raises(NoUsableForwardError):
+        engine._step({}, NOW)
+
+
+def test_generator_preserves_unusable_forward_error(tmp_path):
+    sample = sample_data()
+    sample["options"] = sample["options"][
+        sample["options"]["contract_type"] == "CALL"
+    ]
+
+    generator = OptionChainGenerator(config(tmp_path))
+
+    with pytest.raises(NoUsableForwardError):
+        generator.transform(sample, NOW, None)

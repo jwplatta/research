@@ -68,6 +68,10 @@ class ChainConfig:
             raise ValueError("dtes must contain nonnegative integer calendar days")
 
 
+class NoUsableForwardError(ValueError):
+    """No usable call/put pairs are available to estimate the forward."""
+
+
 def estimate_forward(frame, spot, years, rate):
     call = frame[frame.contract_type == "CALL"][["strike", "close"]]
     put = frame[frame.contract_type == "PUT"][["strike", "close"]]
@@ -78,7 +82,10 @@ def estimate_forward(frame, spot, years, rate):
     forwards = pairs.strike + math.exp(rate * years) * (pairs.close_call - pairs.close_put)
     forwards = forwards[np.isfinite(forwards) & (forwards > 0)]
     if forwards.empty:
-        raise ValueError("No usable matched call/put pairs for implied forward")
+        raise NoUsableForwardError(
+            "No usable matched call/put pairs for implied forward"
+        )
+
     return float(forwards.median())
 
 
@@ -97,7 +104,7 @@ class OptionChainGenerator:
         context = f"provider={cfg.provider} method={cfg.method} time={timestamp}"
         try:
             return self._transform(data_slice, timestamp, portfolio)
-        except NoOptionBarsError:
+        except (NoOptionBarsError, NoUsableForwardError):
             raise
         except Exception as exc:
             raise ValueError(f"Option chain generation failed ({context}): {exc}") from exc
@@ -194,6 +201,8 @@ class OptionChainGenerator:
                 frames.append(
                     self._chain(data, spot, years, expiry, timestamp, sorted(held.get(expiry, ())))
                 )
+            except NoUsableForwardError:
+                raise
             except Exception as exc:
                 raise ValueError(f"expiry={expiry}: {exc}") from exc
         result = dict(data_slice)
