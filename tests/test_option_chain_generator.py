@@ -462,3 +462,40 @@ def test_completed_option_window_sorted():
 
     assert result["value"].tolist() == [10, 1]
     assert str(result["sampled_at"].dt.tz) == "UTC"
+
+
+def test_array_implied_vol_above_600_percent():
+    from backtest.option_chain.pricing import implied_vol, implied_vol_array
+
+    spot = 5086.36
+    strikes = np.array([5380.0])
+    prices = np.array([0.051101614458061884])
+    years = 5 / (365 * 24 * 60)
+
+    result = implied_vol_array(
+        prices, spot, strikes, years, 0.04, 57.51012551678307, "CALL"
+    )
+
+    assert result[0] == pytest.approx(6.29035, abs=0.001)
+    assert implied_vol(
+        prices[0], spot, strikes[0], years, 0.04, 57.51012551678307, "CALL"
+    ) == pytest.approx(6.29035, abs=0.001)
+
+
+def test_implied_vol_returns_nan_when_price_cannot_be_bracketed():
+    from backtest.option_chain.pricing import implied_vol, implied_vol_array
+
+    price = 200.0
+    spot = 100.0
+    strike = 100.0
+    years = 0.1
+    rate = 0.04
+    dividend = 0.015
+
+    scalar = implied_vol(price, spot, strike, years, rate, dividend, "CALL")
+    batch = implied_vol_array(
+        np.array([price]), spot, np.array([strike]), years, rate, dividend, "CALL"
+    )
+
+    assert np.isnan(scalar)
+    assert np.isnan(batch[0])

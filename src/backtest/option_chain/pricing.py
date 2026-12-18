@@ -108,10 +108,14 @@ def implied_vol(price, spot, strike, years, rate, dividend, side):
     def residual(vol):
         return price_greeks(spot, strike, years, rate, dividend, vol, side)[0] - price
 
-    try:
-        return brentq(residual, 1e-5, 6.0, xtol=1e-9)
-    except ValueError:
-        return math.nan
+    upper = 6.0
+    for _ in range(4):
+        try:
+            return brentq(residual, 1e-5, upper, xtol=1e-9)
+        except ValueError:
+            upper *= 2
+
+    return math.nan
 
 
 def implied_vol_array(prices, spot, strikes, years, rate, dividend, side):
@@ -129,6 +133,16 @@ def implied_vol_array(prices, spot, strikes, years, rate, dividend, side):
     upper_prices = option_price_array(
         spot, strikes, years, rate, dividend, upper, side
     )
+    for _ in range(3):
+        needs_expansion = np.isfinite(prices) & (prices > upper_prices)
+        if not np.any(needs_expansion):
+            break
+
+        upper = np.where(needs_expansion, upper * 2, upper)
+        upper_prices = option_price_array(
+            spot, strikes, years, rate, dividend, upper, side
+        )
+
     valid = (
         np.isfinite(prices)
         & (prices > 0)
