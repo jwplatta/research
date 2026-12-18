@@ -59,6 +59,9 @@ class Strategy(ABC):
     def hold_until_close(self, timestamp: datetime) -> bool:
         return False
 
+    def needs_option_chain(self, timestamp: datetime) -> bool:
+        return True
+
     @abstractmethod
     def _step(self, data_slice: dict[str, pd.DataFrame], timestamp: datetime) -> None:
         """Implement your strategy logic here.

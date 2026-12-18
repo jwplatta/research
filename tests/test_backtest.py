@@ -340,3 +340,29 @@ def test_sharpe_uses_percentage_returns_including_first_day(tmp_path):
     )
 
     assert summary["sharpe_ratio"] == pytest.approx(0.0)
+
+
+def test_engine_skips_chain_when_strategy_does_not_need_it():
+    from backtest.engine import BacktestEngine
+
+    class NoChainStrategy(Strategy):
+        def needs_option_chain(self, timestamp):
+            return False
+
+        def _step(self, data_slice, timestamp):
+            self.called = True
+
+    class UnexpectedChain:
+        def transform(self, data_slice, timestamp, portfolio):
+            pytest.fail("Chain generation should be skipped")
+
+    strategy = NoChainStrategy()
+    engine = BacktestEngine(
+        strategy,
+        date(2026, 1, 15),
+        date(2026, 1, 16),
+        chain_generator=UnexpectedChain(),
+    )
+
+    engine._step({}, _ts(9, 35))
+    assert strategy.called

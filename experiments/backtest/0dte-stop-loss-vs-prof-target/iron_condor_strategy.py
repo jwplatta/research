@@ -37,6 +37,10 @@ class IronCondorStrategy(Strategy):
         )
 
 
+    def needs_option_chain(self, timestamp):
+        return bool(self.portfolio.open_positions) or timestamp.time() >= time(9, 0)
+
+
     def _step(self, data_slice, timestamp):
         # NOTE: exit block
         if self.position_id is not None:

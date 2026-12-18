@@ -172,7 +172,7 @@ class BacktestEngine:
     def _step(self, data_slice: dict[str, pd.DataFrame], timestamp: datetime) -> None:
         settle_expired_options(self.strategy.portfolio, data_slice, timestamp,
                                self.settlement_provider)
-        if self.chain_generator is not None:
+        if self.chain_generator is not None and self.strategy.needs_option_chain(timestamp):
             try:
                 data_slice = self.chain_generator.transform(
                     data_slice, timestamp, self.strategy.portfolio
