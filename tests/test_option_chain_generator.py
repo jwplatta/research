@@ -274,8 +274,8 @@ def test_engine_skips_unusable_forward_when_flat(tmp_path):
 
     engine._step({}, NOW)
 
-
-def test_engine_raises_unusable_forward_with_open_position(tmp_path):
+@pytest.mark.parametrize("error_type", [NoOptionBarsError, NoUsableForwardError])
+def test_engine_skips_unusable_forward_with_open_position(tmp_path, error_type):
     from backtest import Leg
 
     class TestStrategy(Strategy):
@@ -284,7 +284,7 @@ def test_engine_raises_unusable_forward_with_open_position(tmp_path):
 
     class FailingChain:
         def transform(self, data_slice, timestamp, portfolio):
-            raise NoUsableForwardError("No usable pairs")
+            raise error_type("Missing option data")
 
     strategy = TestStrategy()
     engine = BacktestEngine(
@@ -303,8 +303,8 @@ def test_engine_raises_unusable_forward_with_open_position(tmp_path):
         timestamp=NOW,
     )
 
-    with pytest.raises(NoUsableForwardError):
-        engine._step({}, NOW)
+    engine._step({}, NOW)
+    assert len(strategy.portfolio.open_positions) == 1
 
 
 def test_generator_preserves_unusable_forward_error(tmp_path):

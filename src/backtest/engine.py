@@ -177,9 +177,8 @@ class BacktestEngine:
                 data_slice = self.chain_generator.transform(
                     data_slice, timestamp, self.strategy.portfolio
                 )
-            except (NoOptionBarsError, NoUsableForwardError):
-                if self.strategy.portfolio.open_positions:
-                    raise
+            except (NoOptionBarsError, NoUsableForwardError) as exc:
+                self.strategy.log.warning("Skipping %s: %s", timestamp, exc)
                 return
 
         self.strategy.step(data_slice, timestamp)
