@@ -443,3 +443,22 @@ def test_completed_option_window_boundaries():
     result = completed_option_window(options, NOW)
 
     assert result["value"].tolist() == [1, 10]
+
+
+def test_completed_option_window_sorted():
+    from backtest.option_chain.generator import completed_option_window
+
+    options = pd.DataFrame({
+        "sampled_at": [
+            NOW - timedelta(minutes=11),
+            NOW - timedelta(minutes=10),
+            NOW - timedelta(minutes=1),
+            NOW,
+        ],
+        "value": [11, 10, 1, 0],
+    })
+
+    result = completed_option_window(options, NOW)
+
+    assert result["value"].tolist() == [10, 1]
+    assert str(result["sampled_at"].dt.tz) == "UTC"

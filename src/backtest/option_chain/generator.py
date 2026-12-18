@@ -94,16 +94,24 @@ class NoOptionBarsError(ValueError):
 
 
 def completed_option_window(options, timestamp):
-    stamps = pd.to_datetime(options["sampled_at"])
+    stamps = options["sampled_at"]
+    if not isinstance(stamps.dtype, pd.DatetimeTZDtype):
+        stamps = pd.to_datetime(stamps)
+
     if stamps.dt.tz is None:
         raise ValueError("Option sampled_at must be timezone-aware")
 
-    stamps = stamps.dt.tz_convert("UTC")
     end = pd.Timestamp(timestamp).tz_convert("UTC") - pd.Timedelta(minutes=1)
-    mask = (stamps <= end) & (stamps > end - pd.Timedelta(minutes=10))
+    if stamps.is_monotonic_increasing:
+        start = stamps.searchsorted(end - pd.Timedelta(minutes=10), side="right")
+        stop = stamps.searchsorted(end, side="right")
+        result = options.iloc[start:stop].copy()
+        result["sampled_at"] = stamps.iloc[start:stop].dt.tz_convert("UTC")
+    else:
+        mask = (stamps <= end) & (stamps > end - pd.Timedelta(minutes=10))
+        result = options.loc[mask].copy()
+        result["sampled_at"] = stamps.loc[mask].dt.tz_convert("UTC")
 
-    result = options.loc[mask].copy()
-    result["sampled_at"] = stamps.loc[mask]
     return result
 
 
