@@ -22,10 +22,11 @@ class BacktestResult:
     - ``{name}_summary.csv``      -- aggregate metrics
     """
 
-    def __init__(self, strategy, out_dir: str | Path, log: logging.Logger) -> None:
+    def __init__(self, strategy, out_dir: str | Path, log: logging.Logger, skipped_data_days=None) -> None:
         self.strategy = strategy
         self.out_dir = Path(out_dir)
         self.log = log
+        self.skipped_data_days = skipped_data_days or []
 
     def build(self) -> None:
         """Generate all outputs. Skips chart/CSV generation if equity_history is empty."""
@@ -150,6 +151,7 @@ class BacktestResult:
             "max_drawdown_amt": round(max_drawdown_amt, 2),
             "max_drawdown_duration_days": max_dd_duration,
             "days_not_traded": days_not_traded,
+            "skipped_data_days": len(self.skipped_data_days),
         }
 
     def _build_summary_csv(self, dates: list[date], equities: list[float]) -> None:

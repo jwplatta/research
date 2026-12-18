@@ -15,7 +15,7 @@ from backtest.result import BacktestResult
 from backtest.strategy import Strategy
 from backtest.option_chain.generator import NoOptionBarsError, NoUsableForwardError
 from backtest.execution import ExecutionSimulator
-from backtest.market_calendar import session_close
+from backtest.market_calendar import session_close, is_session
 from backtest.option_chain.constraints import CurveProjectionError
 
 MARKET_TZ = ZoneInfo("America/New_York")
@@ -128,6 +128,8 @@ class BacktestEngine:
         trading_days = self._build_trading_days()
         log.info("Trading days: %d", len(trading_days))
 
+        skipped_data_days = []
+
         try:
             for trade_date in trading_days:
                 day_slice: dict[str, pd.DataFrame] = {}
@@ -135,7 +137,8 @@ class BacktestEngine:
                 for name, dataset in datasets.items():
                     df = dataset.load_day(trade_date)
                     if df is None:
-                        log.debug("%s SKIP: no data for '%s'", trade_date, name)
+                        log.warning("%s SKIP: no data for dataset '%s'", trade_date, name)
+                        skipped_data_days.append((trade_date, name))
                         skip = True
                         break
                     day_slice[name] = df
@@ -161,12 +164,18 @@ class BacktestEngine:
                 except Exception as exc:
                     log.warning("Error closing dataset '%s': %s", name, exc)
 
+        if skipped_data_days:
+            log.warning(
+                "Skipped %d session(s) because data was unavailable: %s",
+                len(skipped_data_days),
+                ", ".join(f"{day} ({name})" for day, name in skipped_data_days),
+            )
         unsettled = [p.id for p in self.strategy.portfolio.open_positions
                      if any(leg.instrument.kind == "option" and
                             leg.instrument.expiration < self.end_date for leg in p.legs)]
         if unsettled:
             raise RuntimeError(f"Expired positions were not settled: {unsettled}")
-        BacktestResult(self.strategy, run_dir, log).build()
+        BacktestResult(self.strategy, run_dir, log, skipped_data_days).build()
 
         return run_dir
 
@@ -188,9 +197,12 @@ class BacktestEngine:
         """Build a sorted list of calendar days in [start_date, end_date)."""
         days = []
         d = self.start_date
+
         while d < self.end_date:
-            days.append(d)
+            if is_session(d):
+                days.append(d)
             d += timedelta(days=1)
+
         return days
 
     @staticmethod

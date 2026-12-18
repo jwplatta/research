@@ -4,8 +4,9 @@ tags: [spxw, options, backtest]
 description: SPXW intraday option chain snapshots streamed one day at a time from tractatus-lakehouse
 ---
 """
-
 from __future__ import annotations
+
+import logging
 
 from datetime import date, datetime, time, timezone
 from typing import TYPE_CHECKING
@@ -108,7 +109,14 @@ class SpxwOptionsIntraday(Dataset):
 
         try:
             df = self._conn.execute(query).df()
-        except Exception:
+        except Exception as exc:
+            logging.getLogger("backtest").warning(
+                "Failed to load option data for %s from %s: %s: %s",
+                trade_date,
+                uri,
+                type(exc).__name__,
+                exc,
+            )
             return None
 
         if df.empty:

@@ -366,3 +366,96 @@ def test_engine_skips_chain_when_strategy_does_not_need_it():
 
     engine._step({}, _ts(9, 35))
     assert strategy.called
+
+
+def test_trading_days_exclude_weekends_and_holidays():
+    from backtest.engine import BacktestEngine
+
+    engine = BacktestEngine(
+        _NullStrategy(),
+        start_date=date(2023, 11, 22),
+        end_date=date(2023, 11, 28),
+    )
+
+    assert engine._build_trading_days() == [
+        date(2023, 11, 22),
+        date(2023, 11, 24),
+        date(2023, 11, 27),
+    ]
+
+
+def test_option_dataset_logs_query_failure(caplog):
+    from src.datasets.spxw_options_intraday.dataset import SpxwOptionsIntraday
+
+    class FailingConnection:
+        def execute(self, query):
+            raise RuntimeError("simulated read failure")
+
+    trade_date = date(2023, 11, 20)
+    uri = "s3://test-bucket/options/test.parquet"
+    dataset = SpxwOptionsIntraday()
+    dataset._uri_map[trade_date] = uri
+    dataset._conn = FailingConnection()
+
+    with caplog.at_level("WARNING", logger="backtest"):
+        result = dataset.load_day(trade_date)
+
+    assert result is None
+    assert "2023-11-20" in caplog.text
+    assert uri in caplog.text
+    assert "RuntimeError: simulated read failure" in caplog.text
+
+
+def test_engine_reports_skipped_session(tmp_path):
+    from backtest.engine import BacktestEngine
+
+    class MissingDataset:
+        def open(self, start, end):
+            pass
+
+        def load_day(self, trade_date):
+            return None
+
+        def close(self):
+            pass
+
+    strategy = _NullStrategy()
+    strategy.datasets = {"options": MissingDataset()}
+    engine = BacktestEngine(
+        strategy,
+        start_date=date(2023, 11, 20),
+        end_date=date(2023, 11, 21),
+        out_dir=tmp_path,
+        bar_size="5min",
+    )
+
+    run_dir = engine.run()
+    log_text = next(run_dir.glob("*.log")).read_text()
+
+    assert "Skipped 1 session(s)" in log_text
+    assert "2023-11-20 (options)" in log_text
+
+
+def test_summary_reports_skipped_data_days(tmp_path):
+    import logging
+
+    from backtest.result import BacktestResult
+
+    strategy = _NullStrategy()
+    strategy.portfolio = Portfolio(10_000.0)
+    result = BacktestResult(
+        strategy,
+        tmp_path,
+        logging.getLogger(__name__),
+        skipped_data_days=[
+            (date(2023, 11, 20), "options"),
+            (date(2023, 11, 21), "options"),
+        ],
+    )
+
+    summary = result.summary_as_dict(
+        dates=[date(2023, 11, 22)],
+        equities=[10_000.0],
+    )
+
+    assert summary["skipped_data_days"] == 2
