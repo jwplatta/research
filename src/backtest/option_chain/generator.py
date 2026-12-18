@@ -15,6 +15,8 @@ from .constraints import CurveProjectionError, assert_no_arbitrage
 from .fitting import fit_curve
 from .pricing import implied_vol, implied_vol_array, price_greeks, price_greeks_array
 from .quotes import  estimate_quotes, estimate_quotes_array
+from backtest.market_calendar import session_close
+
 
 ET = ZoneInfo("America/New_York")
 VERSION = 1
@@ -195,7 +197,8 @@ class OptionChainGenerator:
         expirations = {local_date + timedelta(days=d) for d in cfg.dtes} | set(held)
         frames = []
         for expiry in sorted(expirations):
-            expiry_time = datetime.combine(expiry, time(16), tzinfo=ET)
+            expiry_time = session_close(expiry).to_pydatetime()
+
             years = (
                 expiry_time.astimezone(timezone.utc) - timestamp.astimezone(timezone.utc)
             ).total_seconds() / (365 * 86400)

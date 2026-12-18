@@ -499,3 +499,47 @@ def test_implied_vol_returns_nan_when_price_cannot_be_bracketed():
 
     assert np.isnan(scalar)
     assert np.isnan(batch[0])
+
+
+@pytest.mark.parametrize(
+    ("trade_date", "hours_to_close"),
+    [
+        (date(2023, 11, 22), 6),
+        (date(2023, 11, 24), 3),
+    ],
+)
+def test_generator_uses_expiration_session_close(
+    tmp_path, monkeypatch, trade_date, hours_to_close
+):
+    timestamp = datetime(
+        trade_date.year, trade_date.month, trade_date.day, 9, 0, tzinfo=CT
+    )
+    bar_time = timestamp - timedelta(minutes=1)
+    sample = {
+        "options": pd.DataFrame([{
+            "sampled_at": bar_time,
+            "expiration_date": trade_date,
+            "contract_type": "CALL",
+            "strike": 100.0,
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+        }]),
+        "spx": pd.DataFrame(
+            {"close": [100.0]},
+            index=pd.DatetimeIndex([bar_time]),
+        ),
+    }
+    captured = []
+
+    def capture_chain(data, spot, years, expiry, decision_time, held):
+        captured.append(years)
+        return pd.DataFrame({"strike": [100.0]})
+
+    generator = OptionChainGenerator(config(tmp_path))
+    monkeypatch.setattr(generator, "_chain", capture_chain)
+
+    generator.transform(sample, timestamp, None)
+
+    assert captured == pytest.approx([hours_to_close / (365 * 24)])
