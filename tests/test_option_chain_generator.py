@@ -425,3 +425,21 @@ def test_array_quotes_match_scalar(side, neighbors):
     ])
 
     np.testing.assert_allclose(np.column_stack(actual), expected)
+
+
+def test_completed_option_window_boundaries():
+    from backtest.option_chain.generator import completed_option_window
+
+    options = pd.DataFrame({
+        "sampled_at": [
+            NOW,
+            NOW - timedelta(minutes=1),
+            NOW - timedelta(minutes=10),
+            NOW - timedelta(minutes=11),
+        ],
+        "value": [0, 1, 10, 11],
+    })
+
+    result = completed_option_window(options, NOW)
+
+    assert result["value"].tolist() == [1, 10]

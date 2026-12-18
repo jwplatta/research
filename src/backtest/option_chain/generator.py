@@ -92,6 +92,21 @@ def estimate_forward(frame, spot, years, rate):
 class NoOptionBarsError(ValueError):
     """No completed option bars are available for the requested window."""
 
+
+def completed_option_window(options, timestamp):
+    stamps = pd.to_datetime(options["sampled_at"])
+    if stamps.dt.tz is None:
+        raise ValueError("Option sampled_at must be timezone-aware")
+
+    stamps = stamps.dt.tz_convert("UTC")
+    end = pd.Timestamp(timestamp).tz_convert("UTC") - pd.Timedelta(minutes=1)
+    mask = (stamps <= end) & (stamps > end - pd.Timedelta(minutes=10))
+
+    result = options.loc[mask].copy()
+    result["sampled_at"] = stamps.loc[mask]
+    return result
+
+
 class OptionChainGenerator:
     """An injected, provider-specific adapter with independent persistent cache."""
 
@@ -117,7 +132,7 @@ class OptionChainGenerator:
             raise ValueError(
                 f"Required datasets: {cfg.option_dataset!r}, {cfg.underlying_dataset!r}"
             )
-        options = data_slice[cfg.option_dataset].copy()
+        options = data_slice[cfg.option_dataset]
         required = {
             "sampled_at",
             "expiration_date",
@@ -132,10 +147,9 @@ class OptionChainGenerator:
             raise ValueError(
                 f"Option data is missing columns: {sorted(required - set(options.columns))}"
             )
-        stamps = pd.to_datetime(options.sampled_at)
-        if stamps.dt.tz is None:
-            raise ValueError("Option sampled_at must be timezone-aware")
-        options["sampled_at"] = stamps.dt.tz_convert("UTC")
+
+        options = completed_option_window(options, timestamp)
+
         for name in ("strike", "open", "high", "low", "close"):
             options[name] = pd.to_numeric(options[name], errors="coerce")
         options["contract_type"] = options.contract_type.str.upper()
@@ -143,7 +157,6 @@ class OptionChainGenerator:
         local_date = timestamp.astimezone(ET).date()
         # Minute timestamps denote bar starts; only completed bars are usable.
         end = pd.Timestamp(timestamp).tz_convert("UTC") - pd.Timedelta(minutes=1)
-        options = options[options.sampled_at <= end]
         candles = data_slice[cfg.underlying_dataset]
         if (
             not isinstance(candles.index, pd.DatetimeIndex)
