@@ -400,3 +400,28 @@ def test_array_implied_vol_near_expiration():
     )
 
     np.testing.assert_allclose(actual, [expected], rtol=1e-7, atol=1e-8)
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+@pytest.mark.parametrize("neighbors", [1, 3, 10])
+def test_array_quotes_match_scalar(side, neighbors):
+    from backtest.option_chain.quotes import estimate_quotes_array
+
+    observations = pd.DataFrame({
+        "contract_type": ["CALL"] * 4 + ["PUT"] * 4,
+        "strike": [90, 95, 105, 110] * 2,
+        "high": [2.1, 2.2, 2.3, 2.4] * 2,
+        "low": [2.0, 2.0, 2.0, 2.0] * 2,
+    })
+    strikes = np.array([90.0, 100.0, 110.0])
+    marks = np.array([0.01, 1.0, 2.0])
+
+    actual = estimate_quotes_array(
+        strikes, side, marks, observations, neighbors=neighbors
+    )
+    expected = np.array([
+        estimate_quotes(strike, side, mark, observations, neighbors=neighbors)
+        for strike, mark in zip(strikes, marks)
+    ])
+
+    np.testing.assert_allclose(np.column_stack(actual), expected)

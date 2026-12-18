@@ -14,7 +14,7 @@ from .cache import CurveCache
 from .constraints import CurveProjectionError, assert_no_arbitrage
 from .fitting import fit_curve
 from .pricing import implied_vol, implied_vol_array, price_greeks, price_greeks_array
-from .quotes import estimate_quotes
+from .quotes import  estimate_quotes, estimate_quotes_array
 
 ET = ZoneInfo("America/New_York")
 VERSION = 1
@@ -342,6 +342,17 @@ class OptionChainGenerator:
             )
             modeled_greeks[side] = values
 
+        modeled_quotes = {}
+        for side, prices in (("CALL", calls), ("PUT", puts)):
+            modeled_quotes[side] = estimate_quotes_array(
+                strikes,
+                side,
+                np.maximum(0.0, prices),
+                valid,
+                cfg.neighbors,
+                cfg.minimum_spread,
+            )
+
         for i, strike in enumerate(strikes):
             iv = modeled_iv[i]
 
@@ -350,9 +361,8 @@ class OptionChainGenerator:
             for side, price in (("CALL", calls[i]), ("PUT", puts[i])):
                 price = max(0.0, float(price))
                 greeks = modeled_greeks[side][i]
-                bid, ask = estimate_quotes(
-                    strike, side, price, valid, cfg.neighbors, cfg.minimum_spread
-                )
+                bids, asks = modeled_quotes[side]
+                bid, ask = bids[i], asks[i]
                 obs = raw.get((side, float(strike)))
                 row = dict(
                     sampled_at=timestamp,
