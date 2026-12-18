@@ -45,6 +45,6 @@ def implied_vol(price, spot, strike, years, rate, dividend, side):
         return price_greeks(spot, strike, years, rate, dividend, vol, side)[0] - price
 
     try:
-        return brentq(residual, 1e-5, 5.0, xtol=1e-9)
+        return brentq(residual, 1e-5, 6.0, xtol=1e-9)
     except ValueError:
         return math.nan
