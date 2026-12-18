@@ -15,7 +15,7 @@ from backtest import (
     OptionChainGenerator,
     Strategy,
 )
-from backtest.option_chain.constraints import assert_no_arbitrage
+from backtest.option_chain.constraints import assert_no_arbitrage, CurveProjectionError
 from backtest.option_chain.pricing import price_greeks
 from backtest.option_chain.quotes import estimate_quotes
 from backtest.option_chain.generator import NoOptionBarsError, NoUsableForwardError
@@ -274,7 +274,7 @@ def test_engine_skips_unusable_forward_when_flat(tmp_path):
 
     engine._step({}, NOW)
 
-@pytest.mark.parametrize("error_type", [NoOptionBarsError, NoUsableForwardError])
+@pytest.mark.parametrize("error_type", [NoOptionBarsError, NoUsableForwardError, CurveProjectionError])
 def test_engine_skips_unusable_forward_with_open_position(tmp_path, error_type):
     from backtest import Leg
 
@@ -317,3 +317,16 @@ def test_generator_preserves_unusable_forward_error(tmp_path):
 
     with pytest.raises(NoUsableForwardError):
         generator.transform(sample, NOW, None)
+
+
+def test_generator_preserves_curve_projection_error(tmp_path, monkeypatch):
+    import backtest.option_chain.generator as generator_module
+
+    def fail_projection(*args, **kwargs):
+        raise CurveProjectionError("Projection failed")
+
+    monkeypatch.setattr(generator_module, "fit_curve", fail_projection)
+    generator = OptionChainGenerator(config(tmp_path))
+
+    with pytest.raises(CurveProjectionError):
+        generator.transform(sample_data(), NOW, None)

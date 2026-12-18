@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .cache import CurveCache
-from .constraints import assert_no_arbitrage
+from .constraints import CurveProjectionError, assert_no_arbitrage
 from .fitting import fit_curve
 from .pricing import implied_vol, price_greeks
 from .quotes import estimate_quotes
@@ -104,7 +104,7 @@ class OptionChainGenerator:
         context = f"provider={cfg.provider} method={cfg.method} time={timestamp}"
         try:
             return self._transform(data_slice, timestamp, portfolio)
-        except (NoOptionBarsError, NoUsableForwardError):
+        except (NoOptionBarsError, NoUsableForwardError, CurveProjectionError):
             raise
         except Exception as exc:
             raise ValueError(f"Option chain generation failed ({context}): {exc}") from exc
@@ -201,7 +201,7 @@ class OptionChainGenerator:
                 frames.append(
                     self._chain(data, spot, years, expiry, timestamp, sorted(held.get(expiry, ())))
                 )
-            except NoUsableForwardError:
+            except (NoUsableForwardError, CurveProjectionError):
                 raise
             except Exception as exc:
                 raise ValueError(f"expiry={expiry}: {exc}") from exc

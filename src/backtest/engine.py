@@ -16,6 +16,7 @@ from backtest.strategy import Strategy
 from backtest.option_chain.generator import NoOptionBarsError, NoUsableForwardError
 from backtest.execution import ExecutionSimulator
 from backtest.market_calendar import session_close
+from backtest.option_chain.constraints import CurveProjectionError
 
 MARKET_TZ = ZoneInfo("America/New_York")
 DEFAULT_TIMEZONE = "America/Chicago"
@@ -177,7 +178,7 @@ class BacktestEngine:
                 data_slice = self.chain_generator.transform(
                     data_slice, timestamp, self.strategy.portfolio
                 )
-            except (NoOptionBarsError, NoUsableForwardError) as exc:
+            except (NoOptionBarsError, NoUsableForwardError, CurveProjectionError) as exc:
                 self.strategy.log.warning("Skipping %s: %s", timestamp, exc)
                 return
 

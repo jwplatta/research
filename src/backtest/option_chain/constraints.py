@@ -8,6 +8,10 @@ from scipy.optimize import Bounds, LinearConstraint, minimize
 from .pricing import price_greeks
 
 
+class CurveProjectionError(RuntimeError):
+    """The constrained option-price curve could not be fitted."""
+
+
 def project_call_curve(
     strikes, target, spot, years, rate, dividend, weights=None, spread_terms=None
 ):
@@ -75,7 +79,7 @@ def project_call_curve(
         options={"ftol": 1e-12, "maxiter": 2000},
     )
     if not result.success:
-        raise RuntimeError(f"Arbitrage-free projection failed: {result.message}")
+        raise CurveProjectionError(f"Arbitrage-free projection failed: {result.message}")
     return result.x * spot
 
 
