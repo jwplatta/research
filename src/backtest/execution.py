@@ -21,3 +21,18 @@ class ExecutionSimulator:
             timestamp=timestamp,
             close_reason=close_reason,
         )
+
+
+    def close_position_legs(
+        self, position_id, instruments, prices, fees, timestamp,
+        remaining_max_risk, close_reason="trade",
+    ):
+        return self.portfolio.close_position_legs(
+            position_id=position_id,
+            instruments=instruments,
+            prices=prices,
+            fees=fees,
+            timestamp=timestamp,
+            remaining_max_risk=remaining_max_risk,
+            close_reason=close_reason,
+        )

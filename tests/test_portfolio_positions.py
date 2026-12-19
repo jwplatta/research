@@ -129,3 +129,73 @@ def test_engine_marks_each_step_with_injected_prices():
     strategy.step({"prices": engine._as_of(prices, T1, "prices")}, T1)
     strategy.step({"prices": engine._as_of(prices, T2, "prices")}, T2)
     assert strategy.portfolio.equity_history == [(T0, 10_000), (T1, 10_020), (T2, 10_010)]
+
+
+def test_close_one_condor_spread_and_hold_other_to_expiration():
+    legs = [
+        Leg(Instrument("SPXW", "option", date(2026, 1, 15), strike, side, 100), qty)
+        for strike, side, qty in [
+            (90, "PUT", 1),
+            (95, "PUT", -1),
+            (105, "CALL", -1),
+            (110, "CALL", 1),
+        ]
+    ]
+    entry_prices = dict(zip((leg.instrument for leg in legs), [1, 3, 3, 1]))
+    portfolio = Portfolio(10_000)
+    position_id = portfolio.open_position(legs, entry_prices, 4, 500, T0)
+
+    put_legs = legs[:2]
+    portfolio.close_position_legs(
+        position_id,
+        instruments=[leg.instrument for leg in put_legs],
+        prices={put_legs[0].instrument: 1, put_legs[1].instrument: 4},
+        fees=2,
+        timestamp=T1,
+        remaining_max_risk=500,
+        close_reason="tested_side_exit",
+    )
+
+    assert portfolio.free_cash == 10_094
+    assert portfolio.get_position(position_id).legs == tuple(legs[2:])
+
+    portfolio.close_position(
+        position_id,
+        {leg.instrument: 0 for leg in legs[2:]},
+        fees=0,
+        timestamp=T2,
+        close_reason="expiration",
+    )
+
+    assert portfolio.free_cash == 10_094
+    assert portfolio.open_positions == ()
+    assert sum(trade["exit_pnl"] for trade in portfolio.trade_history) == 94
+    assert sum(trade["total_fees"] for trade in portfolio.trade_history) == 6
+
+
+def test_invalid_partial_close_leaves_position_unchanged():
+    put = Instrument("SPXW", "option", date(2026, 1, 15), 95, "PUT", 100)
+    call = Instrument("SPXW", "option", date(2026, 1, 15), 105, "CALL", 100)
+    portfolio = Portfolio(10_000)
+    position_id = portfolio.open_position(
+        [Leg(put, -1), Leg(call, -1)],
+        {put: 2, call: 2},
+        fees=4,
+        max_risk=500,
+        timestamp=T0,
+    )
+
+    with pytest.raises(ValueError, match="Invalid fill"):
+        portfolio.close_position_legs(
+            position_id,
+            instruments=[put],
+            prices={put: float("nan")},
+            fees=2,
+            timestamp=T1,
+            remaining_max_risk=500,
+        )
+
+    assert portfolio.free_cash == 10_396
+    assert portfolio.get_position(position_id).legs == (Leg(put, -1), Leg(call, -1))
+    assert len(portfolio.trade_history) == 1
+    assert portfolio.trade_history[0]["closed_at"] is None

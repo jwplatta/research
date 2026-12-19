@@ -136,6 +136,94 @@ class Portfolio:
         )
 
 
+    def close_position_legs(
+        self,
+        position_id: str,
+        instruments: list[Instrument],
+        prices: dict[Instrument, float],
+        fees: float,
+        timestamp: datetime,
+        remaining_max_risk: float,
+        close_reason: str = "trade",
+    ) -> None:
+        """Close selected legs while retaining the rest of the position."""
+        position = self._holdings[position_id]
+        selected = set(instruments)
+        position_instruments = {leg.instrument for leg in position.legs}
+
+        if not selected or len(selected) != len(instruments):
+            raise ValueError("Select one or more distinct instruments")
+        if not selected < position_instruments:
+            raise ValueError("Selected instruments must be a proper subset of the position")
+        if not isfinite(fees) or fees < 0:
+            raise ValueError("fees must be finite and non-negative")
+        if not isfinite(remaining_max_risk) or remaining_max_risk < 0:
+            raise ValueError("remaining_max_risk must be finite and non-negative")
+
+        closed_legs = tuple(leg for leg in position.legs if leg.instrument in selected)
+        remaining_legs = tuple(leg for leg in position.legs if leg.instrument not in selected)
+        close_cash_flow = self._cash_value(closed_legs, prices)
+
+        entry_prices = dict(zip(
+            (leg.instrument for leg in position.legs),
+            position.entry_prices,
+        ))
+
+        closed_entry_cash_flow = -self._cash_value(closed_legs, entry_prices)
+        remaining_entry_cash_flow = -self._cash_value(remaining_legs, entry_prices)
+
+        total_contracts = sum(abs(leg.quantity) for leg in position.legs)
+        closed_contracts = sum(abs(leg.quantity) for leg in closed_legs)
+        closed_entry_fees = position.entry_fees * closed_contracts / total_contracts
+        remaining_entry_fees = position.entry_fees - closed_entry_fees
+
+        closed_pnl = closed_entry_cash_flow + close_cash_flow - closed_entry_fees - fees
+
+        record = next(
+            trade for trade in self.trade_history
+            if trade["key"] == position_id and trade["closed_at"] is None
+        )
+
+        remaining_position = Position(
+            id=position_id,
+            legs=remaining_legs,
+            opened_at=position.opened_at,
+            entry_prices=tuple(entry_prices[leg.instrument] for leg in remaining_legs),
+            entry_cash_flow=remaining_entry_cash_flow,
+            entry_fees=remaining_entry_fees,
+            max_risk=remaining_max_risk,
+        )
+
+        closed_record = {
+            "key": uuid4().hex,
+            "opened_at": position.opened_at,
+            "closed_at": timestamp,
+            "legs": closed_legs,
+            "entry_prices": tuple(entry_prices[leg.instrument] for leg in closed_legs),
+            "exit_prices": tuple(float(prices[leg.instrument]) for leg in closed_legs),
+            "premium": closed_entry_cash_flow,
+            "entry_fees": closed_entry_fees,
+            "exit_fees": fees,
+            "total_fees": closed_entry_fees + fees,
+            "max_risk": position.max_risk,
+            "structure_pnl": close_cash_flow,
+            "exit_pnl": closed_pnl,
+            "is_winner": closed_pnl > 0,
+            "close_reason": close_reason,
+        }
+
+        self._cash += close_cash_flow - fees
+        self._holdings[position_id] = remaining_position
+        record.update(
+            legs=remaining_legs,
+            entry_prices=remaining_position.entry_prices,
+            premium=remaining_entry_cash_flow,
+            entry_fees=remaining_entry_fees,
+            max_risk=remaining_max_risk,
+        )
+        self.trade_history.append(closed_record)
+
+
     def mark_positions(self, price_provider, data_slice, timestamp: datetime) -> None:
         """Replace all marks from the injected provider for this step.
 
