@@ -543,3 +543,211 @@ def test_generator_uses_expiration_session_close(
     generator.transform(sample, timestamp, None)
 
     assert captured == pytest.approx([hours_to_close / (365 * 24)])
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+@pytest.mark.parametrize("minutes_to_expiry", [360, 5])
+def test_pricing_matches_quantlib(side, minutes_to_expiry):
+    import QuantLib as ql
+
+    from backtest.option_chain.pricing import price_greeks_array
+
+    spot = 5300.0
+    strikes = np.array([5280.0, 5300.0, 5320.0])
+    vols = np.array([0.20, 0.25, 0.30])
+    years = minutes_to_expiry / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 0.015
+
+    actual = np.column_stack(
+        price_greeks_array(spot, strikes, years, rate, dividend, vols, side)
+    )
+
+    forward = spot * np.exp((rate - dividend) * years)
+    discount = np.exp(-rate * years)
+    option_type = ql.Option.Call if side == "CALL" else ql.Option.Put
+
+    expected = []
+    for strike, vol in zip(strikes, vols):
+        payoff = ql.PlainVanillaPayoff(option_type, float(strike))
+        calculator = ql.BlackCalculator(
+            payoff,
+            forward,
+            float(vol) * np.sqrt(years),
+            discount,
+        )
+        expected.append([
+            calculator.value(),
+            calculator.delta(spot),
+            calculator.gamma(spot),
+            calculator.vega(years) / 100,
+            calculator.theta(spot, years) / 365,
+            calculator.rho(years) / 100,
+        ])
+
+    np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+@pytest.mark.parametrize("minutes_to_expiry", [360, 5])
+def test_quantlib_scalar_pricing_matches_existing(side, minutes_to_expiry):
+    from backtest.option_chain.quantlib_pricing import (
+        price_greeks as quantlib_price_greeks,
+    )
+
+    spot = 5300.0
+    years = minutes_to_expiry / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 0.015
+
+    for strike, vol in [(5280.0, 0.20), (5300.0, 0.25), (5320.0, 0.30)]:
+        expected = price_greeks(spot, strike, years, rate, dividend, vol, side)
+        actual = quantlib_price_greeks(
+            spot, strike, years, rate, dividend, vol, side
+        )
+
+        np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+@pytest.mark.parametrize("minutes_to_expiry", [360, 5])
+def test_quantlib_batch_pricing_matches_existing(side, minutes_to_expiry):
+    from backtest.option_chain.pricing import price_greeks_array
+    from backtest.option_chain.quantlib_pricing import (
+        price_greeks_array as quantlib_price_greeks_array,
+    )
+
+    spot = 5300.0
+    strikes = np.array([5280.0, 5300.0, 5320.0])
+    vols = np.array([0.20, 0.25, 0.30])
+    years = minutes_to_expiry / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 0.015
+
+    expected = price_greeks_array(
+        spot, strikes, years, rate, dividend, vols, side
+    )
+    actual = quantlib_price_greeks_array(
+        spot, strikes, years, rate, dividend, vols, side
+    )
+
+    np.testing.assert_allclose(
+        np.column_stack(actual),
+        np.column_stack(expected),
+        rtol=1e-8,
+        atol=1e-8,
+    )
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+@pytest.mark.parametrize("minutes_to_expiry", [360, 5])
+def test_quantlib_implied_vol_matches_known_vol(side, minutes_to_expiry):
+    from backtest.option_chain.quantlib_pricing import (
+        implied_vol as quantlib_implied_vol,
+    )
+
+    spot = 5300.0
+    strike = 5300.0
+    years = minutes_to_expiry / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 0.015
+    expected_vol = 0.25
+
+    price = price_greeks(
+        spot, strike, years, rate, dividend, expected_vol, side
+    )[0]
+
+    actual = quantlib_implied_vol(
+        price, spot, strike, years, rate, dividend, side
+    )
+
+    assert actual == pytest.approx(expected_vol, abs=1e-7)
+
+
+def test_quantlib_implied_vol_high_and_invalid_prices():
+    from backtest.option_chain.quantlib_pricing import (
+        implied_vol as quantlib_implied_vol,
+    )
+
+    spot = 5086.36
+    strike = 5380.0
+    years = 5 / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 57.51012551678307
+
+    high_iv = quantlib_implied_vol(
+        0.051101614458061884,
+        spot,
+        strike,
+        years,
+        rate,
+        dividend,
+        "CALL",
+    )
+
+    assert high_iv == pytest.approx(6.29035, abs=0.001)
+
+    invalid = quantlib_implied_vol(
+        0.0, spot, strike, years, rate, dividend, "CALL"
+    )
+
+    assert np.isnan(invalid)
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+@pytest.mark.parametrize("minutes_to_expiry", [360, 5])
+def test_quantlib_batch_iv_matches_existing(side, minutes_to_expiry):
+    from backtest.option_chain.pricing import (
+        implied_vol_array,
+        option_price_array,
+    )
+    from backtest.option_chain.quantlib_pricing import (
+        implied_vol_array as quantlib_implied_vol_array,
+    )
+
+    spot = 5300.0
+    strikes = np.array([5295.0, 5300.0, 5305.0, 5300.0, 5300.0])
+    years = minutes_to_expiry / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 0.015
+
+    prices = option_price_array(
+        spot, strikes, years, rate, dividend, np.full(5, 0.25), side
+    )
+    prices[-2:] = [0.0, np.nan]
+
+    expected = implied_vol_array(
+        prices, spot, strikes, years, rate, dividend, side
+    )
+    actual = quantlib_implied_vol_array(
+        prices, spot, strikes, years, rate, dividend, side
+    )
+
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-7, atol=1e-8, equal_nan=True
+    )
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+@pytest.mark.parametrize("minutes_to_expiry", [360, 5])
+def test_quantlib_batch_prices_match_existing(side, minutes_to_expiry):
+    from backtest.option_chain.pricing import option_price_array
+    from backtest.option_chain.quantlib_pricing import (
+        option_price_array as quantlib_option_price_array,
+    )
+
+    spot = 5300.0
+    strikes = np.array([5280.0, 5300.0, 5320.0])
+    vols = np.array([0.20, 0.25, 0.30])
+    years = minutes_to_expiry / (365 * 24 * 60)
+    rate = 0.04
+    dividend = 0.015
+
+    expected = option_price_array(
+        spot, strikes, years, rate, dividend, vols, side
+    )
+    actual = quantlib_option_price_array(
+        spot, strikes, years, rate, dividend, vols, side
+    )
+
+    np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-8)

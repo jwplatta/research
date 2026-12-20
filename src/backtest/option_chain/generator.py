@@ -13,13 +13,13 @@ import pandas as pd
 from .cache import CurveCache
 from .constraints import CurveProjectionError, assert_no_arbitrage
 from .fitting import fit_curve
-from .pricing import implied_vol, implied_vol_array, price_greeks, price_greeks_array
+from .quantlib_pricing import implied_vol_array, price_greeks_array
 from .quotes import  estimate_quotes, estimate_quotes_array
 from backtest.market_calendar import session_close
 
 
 ET = ZoneInfo("America/New_York")
-VERSION = 1
+VERSION = 2
 
 
 @dataclass(frozen=True)
