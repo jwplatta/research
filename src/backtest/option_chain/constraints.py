@@ -5,7 +5,7 @@ import math
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, minimize
 
-from .pricing import price_greeks
+from .pricing import price_greeks_array
 
 
 class CurveProjectionError(RuntimeError):
@@ -57,9 +57,16 @@ def project_call_curve(
         upper.append(np.inf)
     intrinsic = np.maximum(disc_s - x * disc_k, 0)
     # A flat-volatility price curve supplies a feasible starting point.
-    start = np.array(
-        [price_greeks(spot, k, years, rate, dividend, 0.2, "CALL")[0] / spot for k in strikes]
-    )
+    start = price_greeks_array(
+        spot,
+        strikes,
+        years,
+        rate,
+        dividend,
+        np.full(len(strikes), 0.2),
+        "CALL",
+    )[0] / spot
+
 
     def objective(p):
         residual = spread_matrix @ p - spread_targets
