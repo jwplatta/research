@@ -5,6 +5,9 @@ from datetime import date, timedelta
 from .market_calendar import is_session
 from pathlib import Path
 import json
+import logging
+from tqdm.auto import tqdm
+from .logger import configure as configure_logger
 
 @dataclass(frozen=True)
 class WalkForwardFold:
@@ -50,48 +53,84 @@ def build_walk_forward_folds(
     return folds
 
 
-def run_walk_forward_fold(fold, fit, make_engine, fold_dir: Path):
+def run_walk_forward_fold(
+    fold, fit, make_engine,
+    fold_dir: Path, *,
+    engine_console_level: int = logging.WARNING,
+    engine_show_progress: bool = False
+):
     """Fit on the training dates and run both backtests with the fitted parameters."""
     params = fit(fold.train_start, fold.train_end)
 
-    train_run_dir = make_engine(
+    train_engine = make_engine(
         start_date=fold.train_start,
         end_date=fold.train_end,
         params=params,
         out_dir=fold_dir / "train",
-    ).run()
+    )
+    train_engine.console_level = engine_console_level
+    train_engine.show_progress = engine_show_progress
+    train_run_dir = train_engine.run()
 
-    validation_run_dir = make_engine(
+    validation_engine = make_engine(
         start_date=fold.validation_start,
         end_date=fold.validation_end,
         params=params,
         out_dir=fold_dir / "validation",
-    ).run()
+    )
+    validation_engine.console_level = engine_console_level
+    validation_engine.show_progress = engine_show_progress
+    validation_run_dir = validation_engine.run()
 
     return params, train_run_dir, validation_run_dir
 
 
-def run_walk_forward(folds, fit, make_engine, out_dir: str | Path):
+def run_walk_forward(
+        folds, fit, make_engine, out_dir: str | Path, show_progress: bool = True,
+        engine_console_level: int = logging.WARNING, engine_show_progress: bool = False
+):
     """Run the folds and collect their fitted parameters and output paths."""
     experiment_dir = Path(out_dir)
+    experiment_dir.mkdir(parents=True, exist_ok=True)
+    log = configure_logger(
+        experiment_dir,
+        "walk_forward",
+        logger_name="backtest.walk_forward",
+        console_level=logging.WARNING,
+    )
+    log.info("Starting walk-forward run with %d folds", len(folds))
     results = []
 
-    for fold_number, fold in enumerate(folds, start=1):
-        params, train_run_dir, validation_run_dir = run_walk_forward_fold(
-            fold,
-            fit,
-            make_engine,
-            experiment_dir / f"fold_{fold_number:03d}",
-        )
-        results.append(
-            {
-                "fold_number": fold_number,
-                "fold": fold,
-                "params": params,
-                "train_run_dir": train_run_dir,
-                "validation_run_dir": validation_run_dir,
-            }
-        )
+    with tqdm(
+        folds, desc="Walk-forward", unit="fold", disable=not show_progress
+    ) as progress:
+        for fold_number, fold in enumerate(progress, start=1):
+            log.info(
+                "Fold %d/%d | train [%s, %s) | validation [%s, %s)",
+                fold_number,
+                len(folds),
+                fold.train_start,
+                fold.train_end,
+                fold.validation_start,
+                fold.validation_end,
+            )
+            params, train_run_dir, validation_run_dir = run_walk_forward_fold(
+                fold,
+                fit,
+                make_engine,
+                experiment_dir / f"fold_{fold_number:03d}",
+                engine_console_level=engine_console_level,
+                engine_show_progress=engine_show_progress,
+            )
+            results.append(
+                {
+                    "fold_number": fold_number,
+                    "fold": fold,
+                    "params": params,
+                    "train_run_dir": train_run_dir,
+                    "validation_run_dir": validation_run_dir,
+                }
+            )
 
     manifest = []
     for result in results:
@@ -109,10 +148,10 @@ def run_walk_forward(folds, fit, make_engine, out_dir: str | Path):
             }
         )
 
-    experiment_dir.mkdir(parents=True, exist_ok=True)
     (experiment_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",
     )
+    log.info("Completed %d folds. Manifest: %s", len(results), experiment_dir / "manifest.json")
 
     return results

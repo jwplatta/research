@@ -1,7 +1,13 @@
 from datetime import date
 
 import json
-from backtest.walk_forward import WalkForwardFold, build_walk_forward_folds, run_walk_forward
+from backtest.logger import configure
+from backtest.walk_forward import (
+    WalkForwardFold,
+    build_walk_forward_folds,
+    run_walk_forward,
+)
+import logging
 
 
 def test_walk_forward_keeps_partial_final_validation_window():
@@ -48,10 +54,13 @@ def test_walk_forward_passes_fitted_params_and_writes_manifest(tmp_path):
             self.out_dir = out_dir
 
         def run(self):
+            assert self.console_level == logging.WARNING
+            assert self.show_progress is False
             self.out_dir.mkdir(parents=True)
+            configure(self.out_dir, "fake_engine", console_level=self.console_level)
             return self.out_dir
 
-    run_walk_forward([fold], fit, FakeEngine, tmp_path)
+    run_walk_forward([fold], fit, FakeEngine, tmp_path, show_progress=False)
 
     assert fit_calls == [(fold.train_start, fold.train_end)]
     assert engine_calls == [
@@ -64,3 +73,8 @@ def test_walk_forward_passes_fitted_params_and_writes_manifest(tmp_path):
     assert record["validation_end_exclusive"] == "2023-11-25"
     assert record["train_run_dir"] == str(tmp_path / "fold_001" / "train")
     assert record["validation_run_dir"] == str(tmp_path / "fold_001" / "validation")
+
+    [walk_forward_log] = tmp_path.glob("walk_forward_*.log")
+    text = walk_forward_log.read_text()
+    assert "Fold 1/1" in text
+    assert "Completed 1 folds." in text

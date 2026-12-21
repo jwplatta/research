@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from tqdm.auto import tqdm
 
 import pandas as pd
+import logging
 
 from backtest.expiration import settle_expired_options
 from backtest.logger import configure as configure_logger
@@ -73,6 +74,8 @@ class BacktestEngine:
         timezone: str = DEFAULT_TIMEZONE,
         option_chain: ChainConfig | None = None,
         chain_generator=None,
+        console_level: int = logging.INFO,
+        show_progress: bool = True,
     ) -> None:
         if bar_size not in _BAR_SIZES:
             raise ValueError(
@@ -82,6 +85,8 @@ class BacktestEngine:
         self.start_date = start_date
         self.end_date = end_date
         self.out_dir = Path(out_dir)
+        self.console_level = console_level
+        self.show_progress = show_progress
         self.bar_size = bar_size
         self.timezone = ZoneInfo(timezone)
         self.settlement_provider = settlement_provider
@@ -112,7 +117,9 @@ class BacktestEngine:
         run_dir = self.out_dir / f"{self.strategy.name}_{ts}"
         run_dir.mkdir(parents=True, exist_ok=True)
 
-        log = configure_logger(run_dir, self.strategy.name)
+        log = configure_logger(
+            run_dir, self.strategy.name, console_level=self.console_level
+        )
         self.strategy.log = log
 
         log.info("Running backtest: %s", self.strategy.name)
@@ -242,6 +249,7 @@ class BacktestEngine:
             desc=f"{trade_date} intraday",
             unit="step",
             leave=False,
+            disable=not self.show_progress
         )
         while bucket_start < rth_end:
             progress.update(1)
