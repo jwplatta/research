@@ -134,3 +134,13 @@ class Spy5MinCandles(CandleDataset):
 class SpxDailyCandles(CandleDataset):
     symbol = "SPX"
     interval = "daily"
+
+
+class VixDailyCandles(CandleDataset):
+    symbol = "VIX"
+    interval = "daily"
+
+
+class Vix9dDailyCandles(CandleDataset):
+    symbol = "VIX9D"
+    interval = "daily"
