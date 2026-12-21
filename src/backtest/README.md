@@ -13,6 +13,49 @@ description: Backtest harness development notes and planned improvements.
 - Model slippage when orders fill, with assumptions configurable by strategy
   or execution model.
 
+## Walk-forward backtests
+
+Build rolling folds in exchange sessions, then supply two callbacks. The final
+validation window uses the remaining sessions if it is shorter than requested.
+All end dates are exclusive.
+
+```python
+from datetime import date
+
+from backtest import BacktestEngine
+from backtest.walk_forward import build_walk_forward_folds, run_walk_forward
+
+# Supply MyStrategy and estimate_cutoff in your experiment.
+def fit(start_date, end_date):
+    return {"cutoff": float(estimate_cutoff(start_date, end_date))}
+
+
+def make_engine(*, start_date, end_date, params, out_dir):
+    return BacktestEngine(
+        MyStrategy(**params),
+        start_date=start_date,
+        end_date=end_date,
+        out_dir=out_dir,
+        bar_size="5min",
+    )
+
+
+folds = build_walk_forward_folds(
+    date(2024, 1, 1), date(2025, 1, 1), train_sessions=120, validation_sessions=20
+)
+run_walk_forward(folds, fit, make_engine, out_dir="out/backtests/my-experiment/walk-forward")
+```
+
+`fit` runs once per fold and returns JSON-compatible parameters using the
+training window. For a fixed strategy it can return `{}`. `make_engine`
+constructs a fresh strategy and engine for each of the two backtests, using
+the same fitted parameters. Add any pricing and settlement configuration
+your strategy requires when constructing the engine.
+
+Each fold has `train/` and `validation/` directories with the usual backtest
+outputs. The top-level `manifest.json` records the fold dates, fitted
+parameters, and run directories.
+
 ## Generating option chains
 
 `ChainConfig` enables automatic generation for one configured option dataset.
