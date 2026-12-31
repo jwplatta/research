@@ -342,6 +342,26 @@ def test_sharpe_uses_percentage_returns_including_first_day(tmp_path):
     assert summary["sharpe_ratio"] == pytest.approx(0.0)
 
 
+def test_summary_counts_multiple_positions_on_same_day_once(tmp_path):
+    import logging
+
+    from backtest.result import BacktestResult
+
+    strategy = _NullStrategy()
+    strategy.start_portfolio_amt = 10_000.0
+    strategy.portfolio = Portfolio(10_000.0)
+    strategy.portfolio.trade_history = [
+        {"opened_at": _ts(9), "closed_at": _ts(10), "exit_pnl": 10.0},
+        {"opened_at": _ts(10), "closed_at": _ts(16), "exit_pnl": -5.0},
+    ]
+    result = BacktestResult(strategy, tmp_path, logging.getLogger(__name__))
+
+    summary = result.summary_as_dict(dates=[date(2026, 1, 15)], equities=[10_005.0])
+
+    assert summary["trade_count"] == 2
+    assert summary["days_not_traded"] == 0
+
+
 def test_engine_skips_chain_when_strategy_does_not_need_it():
     from backtest.engine import BacktestEngine
 
